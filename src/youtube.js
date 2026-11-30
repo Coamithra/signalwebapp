@@ -241,8 +241,13 @@ function runYtDlp(videoId, lang, subLangs, timeoutMs) {
     try { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-tldr-')); }
     catch { return reject(new Error('tmp-failed')); }
     const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} };
+    // `-i` (--ignore-errors) is load-bearing: without it yt-dlp aborts at the
+    // FIRST subtitle that fails and never requests the rest. YouTube routinely
+    // 429s the `en` track of an ASR-only video (it is a machine translation of
+    // `en-orig`) while serving `en-orig` itself fine, so a request listing `en`
+    // first came back with nothing although a full transcript was one track away.
     const args = [
-      '-q', '--no-warnings', '--skip-download',
+      '-q', '--no-warnings', '-i', '--skip-download',
       '--write-subs', '--write-auto-subs',
       '--sub-langs', subLangs,
       '--sub-format', 'json3',
@@ -254,8 +259,8 @@ function runYtDlp(videoId, lang, subLangs, timeoutMs) {
     // full transcript anyway).
     execFile('yt-dlp', args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err) => {
       if (err && err.code === 'ENOENT') { cleanup(); return reject(new Error('yt-dlp-not-found')); }
-      // A non-zero exit can still leave a usable sub file (a 429 on the tenth
-      // track doesn't undo the first), so ignore `err` and go by what landed.
+      // A non-zero exit can still leave a usable sub file (a 429 on one track
+      // doesn't undo the others, given `-i`), so ignore `err` and go by what landed.
       let files = [];
       try { files = fs.readdirSync(dir); } catch {}
       const subFile = pickSubFile(files, lang);
