@@ -580,3 +580,21 @@ export function pickerLabel(links, skipped) {
   const head = `Which of these ${n + extra} YouTube links should I summarize?`;
   return extra ? `${head} Only the first ${n} are listed.` : head;
 }
+
+// ---------- other servers on the same Signal ----------
+
+// The status dot's warning when another Signal Web App server (another
+// checkout's `npm start`) is bridged to the same Signal Desktop, or '' when
+// none is. rivals is /api/status's list; an entry with takesEvents is an older
+// checkout's server, which drains realtime events this one never sees.
+export function rivalNotice(rivals) {
+  if (!Array.isArray(rivals) || !rivals.length) return '';
+  const names = rivals.map((r) => (r.id === 'unstamped'
+    ? 'one from an older checkout'
+    : `${r.checkout || 'an unknown checkout'} on port ${r.port ?? '?'}`));
+  const lead = rivals.length > 1 ? 'Other Signal Web App servers are' : 'Another Signal Web App server is';
+  return `${lead} bridged to this Signal: ${names.join('; ')}. ` +
+    (rivals.some((r) => r.takesEvents)
+      ? 'The older checkout\'s server takes some live updates away from this tab; stop it.'
+      : 'Calls from each keep working, but stop the others before testing page-api changes.');
+}

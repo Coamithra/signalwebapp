@@ -9,7 +9,8 @@
 //
 // The script installs `window.__sb` (our RPC surface) and a redux subscriber
 // that coalesces change events into `window.__sbQueue`, which the Node server
-// drains a few times a second and forwards to the browser via SSE.
+// drains a few times a second and forwards to the browser via SSE. The helpers
+// at the bottom wrap it for several servers sharing one Signal.
 //
 // It is idempotent and self-healing: re-running it (e.g. after Signal reloads
 // and spins up a fresh isolated context) is a no-op if already installed.
@@ -1108,10 +1109,96 @@ export const INSTALL_SCRIPT = `(function () {
   return 'installed';
 })()`;
 
-/** Drains and clears the in-page event queue. Returns [] if not yet installed. */
-export const DRAIN_SCRIPT = `(function () {
-  if (!window.__sbInstalled || !Array.isArray(window.__sbQueue)) return { installed: false, events: [] };
-  var q = window.__sbQueue;
-  window.__sbQueue = [];
-  return { installed: true, events: q };
+// ---- Several servers on one Signal ----
+//
+// window.__sb is one global in one renderer, shared by every server bridged to
+// this Signal (each worktree's `npm start`), and the last injector wins. So
+// each server stamps the API it injects with its own identity (its "owner":
+// { id, port, checkout, pid }), checks the stamp in the same evaluate as every
+// call, and drains realtime events from a queue of its own. bridge.js acts on
+// what these report.
+
+// Drains run every 200ms while a server is up. One that has drained within
+// PEER_LIVE_MS counts as a live peer, so a server that stopped stops being
+// reported almost at once; its queue is kept for PEER_TTL_MS, so a server that
+// stalls briefly loses no events, and dropped after that.
+export const PEER_LIVE_MS = 1000;
+export const PEER_TTL_MS = 5000;
+
+// Returned instead of a call's result when window.__sb is not this server's.
+export const FOREIGN_KEY = '__sbForeign';
+
+/**
+ * INSTALL_SCRIPT, stamped with the injecting server's identity. The stamp lives
+ * on window.__sb itself, so any later install -- another server's, or an older
+ * checkout's that knows nothing of stamps -- replaces it along with the API.
+ */
+export function installScriptFor(owner) {
+  return `(function () {
+  var r = ${INSTALL_SCRIPT};
+  if (r === 'installed') window.__sb._owner = ${JSON.stringify(owner)};
+  return r;
 })()`;
+}
+
+/**
+ * One RPC call, run only if window.__sb carries this server's stamp. Otherwise
+ * it returns { [FOREIGN_KEY]: true, owner, present } (owner is the stamp found,
+ * null when the API is missing or unstamped) and the bridge re-injects. The
+ * check rides in the call's own evaluate, so it costs no extra round trip.
+ * Meeting an unstamped API (an older checkout's) is noted in
+ * window.__sbUnstampedAt, so every server's drain hears of it, not only the
+ * one that met it and then replaced it.
+ */
+export function callScriptFor(ownerId, method, args) {
+  const argList = args.map((a) => JSON.stringify(a === undefined ? null : a)).join(', ');
+  return `(function () {
+  var sb = window.__sb;
+  var o = sb && sb._owner;
+  if (!o || o.id !== ${JSON.stringify(ownerId)}) {
+    if (sb && !o) window.__sbUnstampedAt = Date.now();
+    return { ${FOREIGN_KEY}: true, owner: o || null, present: !!sb };
+  }
+  return sb.${method}(${argList});
+})()`;
+}
+
+/**
+ * Drains this server's own event queue. The redux subscriber pushes into the
+ * one shared window.__sbQueue; each drain moves what has gathered there into
+ * every live server's queue in window.__sbQueues, then takes only its own, so
+ * no server steals another's events. Returns the other servers draining here
+ * (peers), the stamp on window.__sb (apiOwner) and when any server last met an
+ * unstamped one (unstampedAt), or installed: false if the API is not in this
+ * context yet.
+ */
+export function drainScriptFor(owner) {
+  return `(function () {
+  if (!window.__sbInstalled || !Array.isArray(window.__sbQueue)) return { installed: false, events: [] };
+  var me = ${JSON.stringify(owner)};
+  var now = Date.now();
+  var qs = window.__sbQueues || (window.__sbQueues = {});
+  var mine = qs[me.id] || (qs[me.id] = { owner: me, events: [] });
+  mine.seen = now;
+  var fresh = window.__sbQueue;
+  window.__sbQueue = [];
+  var peers = [];
+  for (var id in qs) {
+    var q = qs[id];
+    if (now - q.seen > ${PEER_TTL_MS}) { delete qs[id]; continue; }
+    if (fresh.length) {
+      q.events = q.events.concat(fresh);
+      if (q.events.length > 2000) q.events.splice(0, q.events.length - 1000); // bound memory if a server stalls
+    }
+    if (id !== me.id && now - q.seen < ${PEER_LIVE_MS}) peers.push(q.owner);
+  }
+  var events = mine.events;
+  mine.events = [];
+  var sb = window.__sb;
+  if (sb && !sb._owner) window.__sbUnstampedAt = now;
+  return {
+    installed: true, events: events, peers: peers,
+    apiOwner: (sb && sb._owner) || null, apiPresent: !!sb, unstampedAt: window.__sbUnstampedAt || null,
+  };
+})()`;
+}

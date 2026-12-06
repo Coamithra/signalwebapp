@@ -108,8 +108,8 @@ server is ready, the status dot goes amber→green and the chat list fills in au
   sees it styled, in any Signal client), and `:shrug:` becomes 🤷 as you type — using
   Signal's own shortcode list. Backslash escapes a marker you meant literally (`\_like this\_`).
   Incoming messages with formatting render styled too; spoilers are click-to-reveal.
-- Attachments shown as labelled chips (📷 / 🎬 / 🎤 / 📎) — inline image/media rendering is
-  the top roadmap item (see [`PLAN.md`](PLAN.md))
+- Attachments rendered inline (images, video, audio; short clips loop silently in view), with
+  other files as downloadable chips
 - Live updates via SSE; auto-reconnect if Signal restarts or reloads
 - Sending GIFs via a built-in picker (`/gif` command or the **GIF** button), powered by Giphy
 - **Auto-TLDR for YouTube links** — toggle it per chat (thread header → ⋮ options menu). When
@@ -157,7 +157,7 @@ and whose unofficial clients Signal expires every few months — this rides on t
 Signal Desktop. Signal Desktop's app code (`ConversationController`, `reduxStore`,
 `conversation.enqueueMessageForSend`, …) is reachable from CDP in the renderer's
 **isolated context**, so we call it directly. See [`PLAN.md`](PLAN.md) for the full
-research notes and roadmap.
+research notes and the alternatives considered.
 
 ## Caveats
 
@@ -176,9 +176,7 @@ Work is tracked on a local Trello board. See [CLAUDE.md](CLAUDE.md) for the boar
 
 ## Roadmap
 
-Tracked on a local board; see also [`PLAN.md`](PLAN.md) for the
-original research notes. Near-term: inline attachment/media rendering, group info & member
-lists, message search, and disappearing-message UI.
+Tracked on a local board; [`PLAN.md`](PLAN.md) holds the original research notes. Near-term: group info & member lists, message search, and disappearing-message UI.
 
 ---
 

@@ -18,7 +18,7 @@ import {
   EMOJI_FREQ_MAX, EMOJI_FREQ_HALFLIFE, EMOJI_FREQ_FLOOR,
   parseGifCommand, evictOldestTldr, retryErrorReason, tldrBubble, tldrHint, pickerLabel,
   jumbomojiSize, jumboSizeFor, JUMBO_MAX_EMOJI, quoteSummary, quoteSendFailure, quoteTargetIndex,
-  hasLink, safeHttpUrl, previewDomain,
+  hasLink, safeHttpUrl, previewDomain, rivalNotice,
 } from '../public/ui-logic.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1018,4 +1018,27 @@ test('tldrHint: anything else asks for the key', () => {
     assert.equal(h.code, 'ANTHROPIC_API_KEY');
     assert.match(h.after, /set on the server/);
   }
+});
+
+// ---------- other servers on the same Signal ----------
+
+test('rivalNotice is empty with no rival', () => {
+  for (const v of [undefined, null, [], 'x']) assert.equal(rivalNotice(v), '');
+});
+
+test('rivalNotice names each rival by checkout and port', () => {
+  const n = rivalNotice([
+    { id: 'b1', checkout: 'C:\\repo\\wt', port: 7701, takesEvents: false },
+    { id: 'c2', checkout: null, port: null, takesEvents: false },
+  ]);
+  assert.ok(n.includes('C:\\repo\\wt on port 7701; an unknown checkout on port ?'), n);
+  assert.match(n, /^Other Signal Web App servers are/);
+  assert.match(n, /Calls from each keep working/);
+});
+
+test('rivalNotice warns that an older checkout takes live updates', () => {
+  const n = rivalNotice([{ id: 'unstamped', takesEvents: true }]);
+  assert.match(n, /one from an older checkout/);
+  assert.match(n, /^Another Signal Web App server is/);
+  assert.match(n, /older checkout.s server takes some live updates/);
 });

@@ -8,7 +8,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SignalBridge } from './bridge.js';
+import { SignalBridge, makeOwner } from './bridge.js';
 import { createTldr } from './tldr.js';
 import { findYouTubeUrl, fetchThumbnail } from './youtube.js';
 
@@ -33,7 +33,10 @@ const CDP_PORT = Number(process.env.SIGNAL_CDP_PORT || 9222);
 // single host as an escape hatch.
 const CDP_HOST = process.env.SIGNAL_CDP_HOST || undefined;
 
-const bridge = new SignalBridge({ host: CDP_HOST, port: CDP_PORT });
+// This server's identity, stamped on the page API it injects, so a second
+// server bridged to the same Signal (another checkout's) is named, not silent.
+const owner = makeOwner({ port: PORT, checkout: path.resolve(__dirname, '..') });
+const bridge = new SignalBridge({ host: CDP_HOST, port: CDP_PORT, owner });
 
 // ---- SSE clients ----
 /** @type {Set<http.ServerResponse>} */
@@ -52,6 +55,7 @@ function broadcast(event, data) {
 
 bridge.on('event', (e) => broadcast('signal', e));
 bridge.on('status', (s) => broadcast('status', { status: s }));
+bridge.on('rivals', (rivals) => broadcast('rivals', { rivals }));
 
 // ---- Auto-TLDR for YouTube links (per-chat, server-side) ----
 // Watches the realtime event stream; when the user posts a YouTube link in a
@@ -376,6 +380,7 @@ function handleSse(req, res) {
   });
   res.write('retry: 2000\n\n');
   res.write(`event: status\ndata: ${JSON.stringify({ status: bridge.status })}\n\n`);
+  res.write(`event: rivals\ndata: ${JSON.stringify({ rivals: bridge.rivalList() })}\n\n`);
   sseClients.add(res);
 
   const heartbeat = setInterval(() => {
@@ -414,17 +419,20 @@ const server = http.createServer(async (req, res) => {
   try {
     // --- API ---
     if (pathname === '/api/status') {
-      let me = null;
+      // server: this server's identity; rivals: other servers bridged to the
+      // same Signal (read after the ping, which may be what met one).
       try {
         const p = await bridge.ping();
-        me = p?.me || null;
         return sendJson(res, 200, {
-          status: bridge.status, me, conversationCount: p?.conversationCount,
+          status: bridge.status, me: p?.me || null, conversationCount: p?.conversationCount,
           // Signal's own quick-reaction row, for the reaction picker.
           preferredReactions: p?.preferredReactions || [],
+          server: bridge.owner, rivals: bridge.rivalList(),
         });
       } catch (err) {
-        return sendJson(res, 200, { status: bridge.status, me: null });
+        return sendJson(res, 200, {
+          status: bridge.status, me: null, server: bridge.owner, rivals: bridge.rivalList(),
+        });
       }
     }
 
@@ -801,10 +809,11 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  Signal web app  ->  http://${HOST}:${PORT}\n`);
-  console.log(`  Bridging to Signal Desktop CDP on port ${CDP_PORT} ...`);
+  console.log(`  Bridging to Signal Desktop CDP on port ${CDP_PORT} as server ${owner.id} ...`);
 });
 
 bridge.on('status', (s) => console.log(`  [bridge] status: ${s}`));
+bridge.on('warning', (msg) => console.warn(`  [bridge] ${msg}`));
 bridge.start().catch((err) => {
   console.error('  [bridge] failed to start:', err.message);
   console.error(`  -> Is Signal running with --remote-debugging-port=${CDP_PORT}? Run: npm run launch-signal`);

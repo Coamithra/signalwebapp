@@ -10,7 +10,7 @@ import {
   parseEmojiFreq, nextEmojiFreq, parseGifCommand, evictOldestTldr, retryErrorReason,
   tldrBubble, tldrHint, jumboSizeFor, hasLink, safeHttpUrl, previewDomain,
   quoteSummary, quoteSendFailure, quoteTargetIndex, shouldAutoplayClip, clipSoundIcon,
-  canReactTo, myReaction, groupReactions, reactionChoices,
+  canReactTo, myReaction, groupReactions, reactionChoices, rivalNotice,
 } from './ui-logic.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -29,6 +29,8 @@ const state = {
   editing: null,          // { messageId, original } while editing an already-sent message
   replyTo: null,          // { messageId, quote } while composing a reply (quote = the echo's own descriptor)
   preferredReactions: [], // Signal's own quick-reaction row, from /api/status
+  status: 'connecting',   // the bridge's, as last shown by setStatus
+  rivals: [],             // other servers bridged to the same Signal (/api/status, SSE 'rivals')
 };
 
 // Outbound media limits — kept in lockstep with the server (src/server.js).
@@ -804,6 +806,7 @@ function openMessageMenu(msg, anchorBtn) {
 // while Signal was down doesn't stay stuck on the fallbacks.
 function loadStatus() {
   return api('/api/status').then((s) => {
+    state.rivals = s.rivals || [];
     setStatus(s.status);
     state.me = s.me;
     // Signal's own quick-reaction row. Left empty on failure — reactionChoices
@@ -2302,12 +2305,14 @@ const retryTldr = (url) => startTldr(url, 'retry');
 
 // ---------- status + toast ----------
 function setStatus(status) {
+  state.status = status;
+  const notice = rivalNotice(state.rivals);
   const dot = $('#statusDot');
-  dot.className = 'status-dot ' + status;
+  dot.className = 'status-dot ' + status + (notice ? ' rival' : '');
   $('#status').title =
-    status === 'ready' ? 'Connected to Signal'
+    (status === 'ready' ? 'Connected to Signal'
     : status === 'connecting' ? 'Connecting to Signal…'
-    : 'Disconnected — is Signal Desktop running?';
+    : 'Disconnected — is Signal Desktop running?') + (notice ? '\n\n' + notice : '');
   if (status !== 'ready') {
     $('#emptySub').textContent =
       status === 'connecting' ? 'Connecting to Signal Desktop…'
@@ -2347,6 +2352,11 @@ function connectSSE() {
       loadStatus();
     }
     lastStatus = s;
+  });
+  es.addEventListener('rivals', (ev) => {
+    let r; try { r = JSON.parse(ev.data).rivals; } catch { return; }
+    state.rivals = Array.isArray(r) ? r : [];
+    setStatus(state.status);
   });
   es.addEventListener('signal', (ev) => {
     let e; try { e = JSON.parse(ev.data); } catch { return; }
