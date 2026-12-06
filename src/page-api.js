@@ -1119,10 +1119,9 @@ export const INSTALL_SCRIPT = `(function () {
 // what these report.
 
 // Drains run every 200ms while a server is up. One that has drained within
-// PEER_LIVE_MS counts as a live peer; its queue is kept for PEER_TTL_MS, so a
-// server that stalls briefly loses no events, and dropped after that. The gap
-// keeps a server restarted within PEER_TTL_MS from reporting its own previous
-// run as a rival.
+// PEER_LIVE_MS counts as a live peer, so a server that stopped stops being
+// reported almost at once; its queue is kept for PEER_TTL_MS, so a server that
+// stalls briefly loses no events, and dropped after that.
 export const PEER_LIVE_MS = 1000;
 export const PEER_TTL_MS = 5000;
 

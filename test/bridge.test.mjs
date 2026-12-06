@@ -166,29 +166,41 @@ test('makeOwner gives each server its own id', () => {
   assert.notEqual(a.id, makeOwner().id);
 });
 
-test('assessDrain: the stamped rivals are exactly the live peers, keeping their takeover count', () => {
+test('assessDrain: a live peer becomes a rival, keeping its takeover count', () => {
   const prev = new Map([[B.id, { owner: B, lastSeen: 0, takeovers: 3 }]]);
-  const { rivals, reinject } = assessDrain(prev, { selfId: A.id, peers: [B, A], apiOwner: B, apiPresent: true }, 1000);
+  const { rivals, reinject } = assessDrain(prev, { self: A, peers: [B, A], apiOwner: B, apiPresent: true }, 1000);
   assert.deepEqual([...rivals.keys()], [B.id]);
   assert.deepEqual(rivals.get(B.id), { owner: B, lastSeen: 1000, takeovers: 3 });
   assert.equal(reinject, false, 'a live rival holding the API is left to the next call');
+});
 
-  assert.equal(assessDrain(rivals, { selfId: A.id, peers: [], apiOwner: A, apiPresent: true }, 2000).rivals.size, 0);
+test('assessDrain keeps a rival through late drains until PEER_TTL_MS, then drops it', () => {
+  const prev = new Map([[B.id, { owner: B, lastSeen: 1000, takeovers: 0 }]]);
+  const ours = { self: A, peers: [], apiOwner: A, apiPresent: true };
+  assert.equal(assessDrain(prev, ours, 1000 + PEER_TTL_MS - 1).rivals.has(B.id), true);
+  assert.equal(assessDrain(prev, ours, 1000 + PEER_TTL_MS).rivals.has(B.id), false);
+});
+
+test("assessDrain does not count this server's own previous run as a rival", () => {
+  const previousRun = { ...A, id: 'old00000', pid: 99 };
+  assert.equal(assessDrain(new Map(), { self: A, peers: [previousRun] }, 0).rivals.size, 0);
+  const elsewhere = { ...A, id: 'other000', checkout: 'C:\\other' };
+  assert.equal(assessDrain(new Map(), { self: A, peers: [elsewhere] }, 0).rivals.size, 1);
 });
 
 test('assessDrain re-injects over a stopped server\'s leftover API without listing it', () => {
-  const { rivals, reinject } = assessDrain(new Map(), { selfId: A.id, peers: [], apiOwner: B, apiPresent: true }, 0);
+  const { rivals, reinject } = assessDrain(new Map(), { self: A, peers: [], apiOwner: B, apiPresent: true }, 0);
   assert.equal(rivals.size, 0);
   assert.equal(reinject, true);
 });
 
 test('assessDrain lists an unstamped API, re-injects over it, and forgets it UNSTAMPED_TTL_MS after the page last met one', () => {
-  const first = assessDrain(new Map(), { selfId: A.id, apiOwner: null, apiPresent: true }, 0);
+  const first = assessDrain(new Map(), { self: A, apiOwner: null, apiPresent: true }, 0);
   assert.equal(first.reinject, true);
   assert.deepEqual(first.rivals.get(UNSTAMPED), { owner: { id: UNSTAMPED }, lastSeen: 0, takeovers: 0 });
 
   // Another server met it and put its own API back: this one hears of it from the page.
-  const later = { selfId: A.id, peers: [B], apiOwner: B, apiPresent: true, unstampedAt: 0 };
+  const later = { self: A, peers: [B], apiOwner: B, apiPresent: true, unstampedAt: 0 };
   assert.equal(assessDrain(new Map(), later, UNSTAMPED_TTL_MS - 1).rivals.has(UNSTAMPED), true);
   assert.equal(assessDrain(new Map(), later, UNSTAMPED_TTL_MS).rivals.has(UNSTAMPED), false);
   assert.equal(assessDrain(first.rivals, later, 1).reinject, false);

@@ -5,7 +5,7 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { CdpClient } from './cdp.js';
-import { installScriptFor, callScriptFor, drainScriptFor, FOREIGN_KEY } from './page-api.js';
+import { installScriptFor, callScriptFor, drainScriptFor, FOREIGN_KEY, PEER_TTL_MS } from './page-api.js';
 
 // A server from a checkout older than the owner stamp drains the shared queue
 // directly and registers no queue of its own, so the only sign of it is an
@@ -38,21 +38,29 @@ export function foreignOwner(apiOwner, apiPresent, selfId) {
 
 /**
  * What one drain shows about other servers. A server with the stamp drains a
- * queue of its own for as long as it runs, so the stamped rivals are exactly the
- * live peers. An unstamped window.__sb stands for an older checkout's server,
- * listed until UNSTAMPED_TTL_MS after any server last met one (unstampedAt). `reinject` is true when
- * window.__sb is someone else's and its owner is not a live peer (a stopped
- * server's leftover, or an older checkout's that never re-injects on a call):
- * putting ours back then can't start two live servers trading it every tick.
+ * queue of its own for as long as it runs: it becomes a rival when it shows up
+ * among the live peers and stays one until it has not been a peer for
+ * PEER_TTL_MS, so one late drain doesn't make it flap. A peer on this server's
+ * own port and checkout is this server's previous run (only one live process
+ * can hold the port), not a rival. An unstamped window.__sb stands for an older
+ * checkout's server, listed until UNSTAMPED_TTL_MS after any server last met
+ * one (unstampedAt). `reinject` is true when window.__sb is someone else's and
+ * its owner is not a rival (a stopped server's leftover, or an older checkout's
+ * that never re-injects on a call): putting ours back then can't start two live
+ * servers trading it every tick.
  * Pure: rivals is a new Map of id -> { owner, lastSeen, takeovers }.
  */
-export function assessDrain(prev, { selfId, peers = [], apiOwner = null, apiPresent = false, unstampedAt = null }, now) {
+export function assessDrain(prev, { self, peers = [], apiOwner = null, apiPresent = false, unstampedAt = null }, now) {
   const rivals = new Map();
+  const previousRun = (o) => o.port != null && o.port === self.port && o.checkout === self.checkout;
   for (const owner of peers) {
-    if (!owner || owner.id === selfId) continue;
+    if (!owner || owner.id === self.id || previousRun(owner)) continue;
     rivals.set(owner.id, { takeovers: 0, ...prev.get(owner.id), owner, lastSeen: now });
   }
-  const foreign = foreignOwner(apiOwner, apiPresent, selfId);
+  for (const [id, r] of prev) {
+    if (id !== UNSTAMPED && !rivals.has(id) && now - r.lastSeen < PEER_TTL_MS) rivals.set(id, r);
+  }
+  const foreign = foreignOwner(apiOwner, apiPresent, self.id);
   const seenAt = foreign?.id === UNSTAMPED ? now : unstampedAt;
   if (seenAt != null && now - seenAt < UNSTAMPED_TTL_MS) {
     rivals.set(UNSTAMPED, { takeovers: 0, ...prev.get(UNSTAMPED), owner: { id: UNSTAMPED }, lastSeen: seenAt });
@@ -150,7 +158,7 @@ export class SignalBridge extends EventEmitter {
       return;
     }
     const { rivals, reinject } = assessDrain(this.rivals, {
-      selfId: this.owner.id, peers: res.peers, apiOwner: res.apiOwner, apiPresent: res.apiPresent,
+      self: this.owner, peers: res.peers, apiOwner: res.apiOwner, apiPresent: res.apiPresent,
       unstampedAt: res.unstampedAt,
     }, Date.now());
     this._setRivals(rivals);
@@ -246,7 +254,11 @@ export class SignalBridge extends EventEmitter {
       if (next.has(id)) continue;
       changed = true;
       this._takeoverLoggedAt.delete(id);
-      this.emit('warning', `rival server gone: ${describeOwner(r.owner)}`);
+      // An older checkout's server leaves no trace once its API is replaced,
+      // so its warning lapsing says nothing about whether it still runs.
+      this.emit('warning', id === UNSTAMPED
+        ? `no unstamped page API met for ${UNSTAMPED_TTL_MS / 1000}s; an older checkout's server may still be running and taking realtime events`
+        : `rival server gone: ${describeOwner(r.owner)}`);
     }
     if (changed) this.emit('rivals', this.rivalList());
   }
