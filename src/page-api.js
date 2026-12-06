@@ -1143,6 +1143,9 @@ export function installScriptFor(owner) {
  * it returns { [FOREIGN_KEY]: true, owner, present } (owner is the stamp found,
  * null when the API is missing or unstamped) and the bridge re-injects. The
  * check rides in the call's own evaluate, so it costs no extra round trip.
+ * Meeting an unstamped API (an older checkout's) is noted in
+ * window.__sbUnstampedAt, so every server's drain hears of it, not only the
+ * one that met it and then replaced it.
  */
 export function callScriptFor(ownerId, method, args) {
   const argList = args.map((a) => JSON.stringify(a === undefined ? null : a)).join(', ');
@@ -1150,6 +1153,7 @@ export function callScriptFor(ownerId, method, args) {
   var sb = window.__sb;
   var o = sb && sb._owner;
   if (!o || o.id !== ${JSON.stringify(ownerId)}) {
+    if (sb && !o) window.__sbUnstampedAt = Date.now();
     return { ${FOREIGN_KEY}: true, owner: o || null, present: !!sb };
   }
   return sb.${method}(${argList});
@@ -1161,8 +1165,9 @@ export function callScriptFor(ownerId, method, args) {
  * one shared window.__sbQueue; each drain moves what has gathered there into
  * every live server's queue in window.__sbQueues, then takes only its own, so
  * no server steals another's events. Returns the other servers draining here
- * (peers) and the stamp on window.__sb (apiOwner), or installed: false if the
- * API is not in this context yet.
+ * (peers), the stamp on window.__sb (apiOwner) and when any server last met an
+ * unstamped one (unstampedAt), or installed: false if the API is not in this
+ * context yet.
  */
 export function drainScriptFor(owner) {
   return `(function () {
@@ -1187,6 +1192,10 @@ export function drainScriptFor(owner) {
   var events = mine.events;
   mine.events = [];
   var sb = window.__sb;
-  return { installed: true, events: events, peers: peers, apiOwner: (sb && sb._owner) || null, apiPresent: !!sb };
+  if (sb && !sb._owner) window.__sbUnstampedAt = now;
+  return {
+    installed: true, events: events, peers: peers,
+    apiOwner: (sb && sb._owner) || null, apiPresent: !!sb, unstampedAt: window.__sbUnstampedAt || null,
+  };
 })()`;
 }

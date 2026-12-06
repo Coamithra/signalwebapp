@@ -9,7 +9,8 @@ import { installScriptFor, callScriptFor, drainScriptFor, FOREIGN_KEY } from './
 
 // A server from a checkout older than the owner stamp drains the shared queue
 // directly and registers no queue of its own, so the only sign of it is an
-// unstamped window.__sb. It stays listed this long after that was last seen.
+// unstamped window.__sb. It stays listed this long after any server last met
+// one (the page keeps that time, window.__sbUnstampedAt, for all of them).
 export const UNSTAMPED_TTL_MS = 60000;
 // A repeat "page API replaced" log line per rival at most this often, so two
 // servers taking turns on every call don't flood the console.
@@ -39,24 +40,22 @@ export function foreignOwner(apiOwner, apiPresent, selfId) {
  * What one drain shows about other servers. A server with the stamp drains a
  * queue of its own for as long as it runs, so the stamped rivals are exactly the
  * live peers. An unstamped window.__sb stands for an older checkout's server,
- * listed until UNSTAMPED_TTL_MS after it was last seen. `reinject` is true when
+ * listed until UNSTAMPED_TTL_MS after any server last met one (unstampedAt). `reinject` is true when
  * window.__sb is someone else's and its owner is not a live peer (a stopped
  * server's leftover, or an older checkout's that never re-injects on a call):
  * putting ours back then can't start two live servers trading it every tick.
  * Pure: rivals is a new Map of id -> { owner, lastSeen, takeovers }.
  */
-export function assessDrain(prev, { selfId, peers = [], apiOwner = null, apiPresent = false }, now) {
+export function assessDrain(prev, { selfId, peers = [], apiOwner = null, apiPresent = false, unstampedAt = null }, now) {
   const rivals = new Map();
   for (const owner of peers) {
     if (!owner || owner.id === selfId) continue;
     rivals.set(owner.id, { takeovers: 0, ...prev.get(owner.id), owner, lastSeen: now });
   }
   const foreign = foreignOwner(apiOwner, apiPresent, selfId);
-  const old = prev.get(UNSTAMPED);
-  if (foreign?.id === UNSTAMPED) {
-    rivals.set(UNSTAMPED, { takeovers: 0, ...old, owner: foreign, lastSeen: now });
-  } else if (old && now - old.lastSeen < UNSTAMPED_TTL_MS) {
-    rivals.set(UNSTAMPED, old);
+  const seenAt = foreign?.id === UNSTAMPED ? now : unstampedAt;
+  if (seenAt != null && now - seenAt < UNSTAMPED_TTL_MS) {
+    rivals.set(UNSTAMPED, { takeovers: 0, ...prev.get(UNSTAMPED), owner: { id: UNSTAMPED }, lastSeen: seenAt });
   }
   const reinject = !!foreign && (foreign.id === UNSTAMPED || !rivals.has(foreign.id));
   return { rivals, reinject };
@@ -152,6 +151,7 @@ export class SignalBridge extends EventEmitter {
     }
     const { rivals, reinject } = assessDrain(this.rivals, {
       selfId: this.owner.id, peers: res.peers, apiOwner: res.apiOwner, apiPresent: res.apiPresent,
+      unstampedAt: res.unstampedAt,
     }, Date.now());
     this._setRivals(rivals);
     this._emitEvents(res.events || []);

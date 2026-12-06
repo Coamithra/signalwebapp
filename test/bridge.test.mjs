@@ -172,15 +172,17 @@ test('assessDrain re-injects over a stopped server\'s leftover API without listi
   assert.equal(reinject, true);
 });
 
-test('assessDrain lists an unstamped API, re-injects over it, and forgets it after UNSTAMPED_TTL_MS', () => {
+test('assessDrain lists an unstamped API, re-injects over it, and forgets it UNSTAMPED_TTL_MS after the page last met one', () => {
   const first = assessDrain(new Map(), { selfId: A.id, apiOwner: null, apiPresent: true }, 0);
   assert.equal(first.reinject, true);
   assert.deepEqual(first.rivals.get(UNSTAMPED), { owner: { id: UNSTAMPED }, lastSeen: 0, takeovers: 0 });
 
-  const ours = { selfId: A.id, apiOwner: A, apiPresent: true };
-  assert.equal(assessDrain(first.rivals, ours, UNSTAMPED_TTL_MS - 1).rivals.has(UNSTAMPED), true);
-  assert.equal(assessDrain(first.rivals, ours, UNSTAMPED_TTL_MS).rivals.has(UNSTAMPED), false);
-  assert.equal(assessDrain(first.rivals, ours, 1).reinject, false);
+  // Another server met it and put its own API back: this one hears of it from the page.
+  const later = { selfId: A.id, peers: [B], apiOwner: B, apiPresent: true, unstampedAt: 0 };
+  assert.equal(assessDrain(new Map(), later, UNSTAMPED_TTL_MS - 1).rivals.has(UNSTAMPED), true);
+  assert.equal(assessDrain(new Map(), later, UNSTAMPED_TTL_MS).rivals.has(UNSTAMPED), false);
+  assert.equal(assessDrain(first.rivals, later, 1).reinject, false);
+  assert.equal(assessDrain(first.rivals, later, 1).rivals.get(UNSTAMPED).takeovers, 0);
 });
 
 // ---------- two bridges on one Signal ----------
@@ -233,6 +235,19 @@ test('a bridge reports and recovers from an older checkout\'s unstamped API', as
   run(win, INSTALL_SCRIPT);
   assert.equal((await a.ping()).ok, true);
   assert.equal(a.rivalList()[0].takeovers, 1);
+});
+
+test('every bridge hears of an unstamped API, not only the one that replaced it', async () => {
+  const win = fakeWindow();
+  const a = bridgeOn(win, A);
+  const b = bridgeOn(win, B);
+  await a.ping();
+  await a._drain();
+  await b._drain();
+  run(win, INSTALL_SCRIPT);
+  await a._drain(); // meets it and re-injects
+  await b._drain(); // sees only a's stamp now
+  assert.deepEqual(b.rivalList().map((r) => r.id).sort(), [A.id, UNSTAMPED].sort());
 });
 
 test('a call gives up, naming the rival, when its API is replaced on every attempt', async () => {
