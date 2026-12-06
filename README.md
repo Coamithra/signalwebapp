@@ -172,14 +172,11 @@ research notes and roadmap.
 
 ## Contributing
 
-Work is tracked on a local Trello board (see [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow).
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the card → worktree → PR workflow, and
-[CLAUDE.md](CLAUDE.md) for the architecture and conventions (especially the CDP
-isolated-context gotcha — read it before touching the bridge).
+Work is tracked on a local Trello board. See [CLAUDE.md](CLAUDE.md) for the board, the commands and the rules every change follows, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces connect (especially the CDP isolated-context gotcha — read it before touching the bridge).
 
 ## Roadmap
 
-Tracked on a local board (see [CONTRIBUTING.md](CONTRIBUTING.md)); see also [`PLAN.md`](PLAN.md) for the
+Tracked on a local board; see also [`PLAN.md`](PLAN.md) for the
 original research notes. Near-term: inline attachment/media rendering, group info & member
 lists, message search, and disappearing-message UI.
 
