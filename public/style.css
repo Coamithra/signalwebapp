@@ -73,6 +73,8 @@ body {
 .status-dot.ready { background: var(--ok); }
 .status-dot.connecting { background: #d9a441; animation: pulse 1.2s infinite; }
 .status-dot.disconnected { background: var(--danger); }
+/* Another server is bridged to the same Signal; the tooltip says which. */
+.status-dot.rival { box-shadow: 0 0 0 2px #d9a441; }
 @keyframes pulse { 0%{opacity:1} 50%{opacity:.35} 100%{opacity:1} }
 
 .search-wrap { padding: 4px 12px 10px; }

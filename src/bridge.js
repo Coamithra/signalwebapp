@@ -3,13 +3,79 @@
 // the in-page redux subscriber.
 
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { CdpClient } from './cdp.js';
-import { INSTALL_SCRIPT, DRAIN_SCRIPT } from './page-api.js';
+import { installScriptFor, callScriptFor, drainScriptFor, FOREIGN_KEY } from './page-api.js';
+
+// A server from a checkout older than the owner stamp drains the shared queue
+// directly and registers no queue of its own, so the only sign of it is an
+// unstamped window.__sb. It stays listed this long after that was last seen.
+export const UNSTAMPED_TTL_MS = 60000;
+// A repeat "page API replaced" log line per rival at most this often, so two
+// servers taking turns on every call don't flood the console.
+const TAKEOVER_LOG_EVERY_MS = 60000;
+
+// Rival id for an unstamped window.__sb, which can't say whose it is.
+export const UNSTAMPED = 'unstamped';
+
+/** True for what a guarded call returns when window.__sb is not this server's. */
+export function isForeign(result) {
+  return !!(result && typeof result === 'object' && result[FOREIGN_KEY] === true);
+}
+
+/** One line naming a server, for logs. */
+export function describeOwner(owner) {
+  if (!owner || owner.id === UNSTAMPED) return 'a server from an older checkout (its page API carries no stamp)';
+  return `${owner.checkout || 'unknown checkout'} on port ${owner.port ?? '?'} (pid ${owner.pid ?? '?'}, id ${owner.id})`;
+}
+
+/** Whose window.__sb this is when it isn't ours; null when it is ours or absent. */
+export function foreignOwner(apiOwner, apiPresent, selfId) {
+  if (apiOwner) return apiOwner.id === selfId ? null : apiOwner;
+  return apiPresent ? { id: UNSTAMPED } : null;
+}
+
+/**
+ * What one drain shows about other servers. A server with the stamp drains a
+ * queue of its own for as long as it runs, so the stamped rivals are exactly the
+ * live peers. An unstamped window.__sb stands for an older checkout's server,
+ * listed until UNSTAMPED_TTL_MS after it was last seen. `reinject` is true when
+ * window.__sb is someone else's and its owner is not a live peer (a stopped
+ * server's leftover, or an older checkout's that never re-injects on a call):
+ * putting ours back then can't start two live servers trading it every tick.
+ * Pure: rivals is a new Map of id -> { owner, lastSeen, takeovers }.
+ */
+export function assessDrain(prev, { selfId, peers = [], apiOwner = null, apiPresent = false }, now) {
+  const rivals = new Map();
+  for (const owner of peers) {
+    if (!owner || owner.id === selfId) continue;
+    rivals.set(owner.id, { takeovers: 0, ...prev.get(owner.id), owner, lastSeen: now });
+  }
+  const foreign = foreignOwner(apiOwner, apiPresent, selfId);
+  const old = prev.get(UNSTAMPED);
+  if (foreign?.id === UNSTAMPED) {
+    rivals.set(UNSTAMPED, { takeovers: 0, ...old, owner: foreign, lastSeen: now });
+  } else if (old && now - old.lastSeen < UNSTAMPED_TTL_MS) {
+    rivals.set(UNSTAMPED, old);
+  }
+  const reinject = !!foreign && (foreign.id === UNSTAMPED || !rivals.has(foreign.id));
+  return { rivals, reinject };
+}
+
+/** A fresh identity for this server: an id plus what a human needs to find it. */
+export function makeOwner({ port, checkout } = {}) {
+  return { id: randomUUID().slice(0, 8), port: port ?? null, checkout: checkout ?? null, pid: process.pid };
+}
 
 export class SignalBridge extends EventEmitter {
   constructor(opts = {}) {
     super();
     this.cdp = new CdpClient(opts);
+    // Who this server is, stamped on the page API it injects (see page-api.js).
+    this.owner = opts.owner || makeOwner();
+    // Other servers bridged to the same Signal: id -> { owner, lastSeen, takeovers }.
+    this.rivals = new Map();
+    this._takeoverLoggedAt = new Map(); // rival id -> ms of its last takeover log line
     this._injected = false;
     this._drainTimer = null;
     this._drainMs = opts.drainMs || 200;
@@ -51,7 +117,7 @@ export class SignalBridge extends EventEmitter {
 
   async _ensureInjected() {
     if (this._injected && this.cdp.isConnected) return;
-    const result = await this.cdp.evaluate(INSTALL_SCRIPT);
+    const result = await this.cdp.evaluate(installScriptFor(this.owner));
     if (result === 'not-ready') {
       throw new Error('Signal app not fully loaded yet');
     }
@@ -79,12 +145,25 @@ export class SignalBridge extends EventEmitter {
       await this._ensureInjected(); // raises status back to 'ready'
       return;
     }
-    const res = await this.cdp.evaluate(DRAIN_SCRIPT);
+    const res = await this.cdp.evaluate(drainScriptFor(this.owner));
     if (!res || res.installed === false) {
       this._injected = false;
       return;
     }
-    const events = res.events || [];
+    const { rivals, reinject } = assessDrain(this.rivals, {
+      selfId: this.owner.id, peers: res.peers, apiOwner: res.apiOwner, apiPresent: res.apiPresent,
+    }, Date.now());
+    this._setRivals(rivals);
+    this._emitEvents(res.events || []);
+    // A live rival's API is left alone here (the next call puts ours back);
+    // replacing it from the drain loop would have two servers trading it every tick.
+    if (reinject) {
+      this._injected = false;
+      await this._ensureInjected();
+    }
+  }
+
+  _emitEvents(events) {
     if (!events.length) return;
 
     // Coalesce: at most one 'conversations' event + one per changed conversation.
@@ -102,10 +181,74 @@ export class SignalBridge extends EventEmitter {
 
   // ---- RPC surface ----
 
+  // Every call checks, in its own evaluate, that window.__sb is still this
+  // server's. If another server replaced it, record that, put ours back and run
+  // the call again; two attempts more cover a rival re-injecting in between.
   async _call(method, ...args) {
-    await this._ensureInjected();
-    const argList = args.map((a) => JSON.stringify(a === undefined ? null : a)).join(', ');
-    return this.cdp.evaluate(`window.__sb.${method}(${argList})`);
+    const script = callScriptFor(this.owner.id, method, args);
+    for (let attempt = 0; ; attempt++) {
+      await this._ensureInjected();
+      const result = await this.cdp.evaluate(script);
+      if (!isForeign(result)) return result;
+      this._injected = false;
+      this._noteTakeover(result);
+      if (attempt === 2) throw new Error(`Signal page API keeps being replaced by another server: ${describeOwner(foreignOwner(result.owner, result.present, this.owner.id))}`);
+    }
+  }
+
+  /** Other servers bridged to this Signal, for /api/status and the UI. */
+  rivalList() {
+    return [...this.rivals.values()].map((r) => ({
+      ...r.owner,
+      lastSeen: r.lastSeen,
+      takeovers: r.takeovers,
+      // An older checkout drains the shared queue itself, so the events it
+      // takes never reach this server.
+      takesEvents: r.owner.id === UNSTAMPED,
+    }));
+  }
+
+  _noteTakeover({ owner, present }) {
+    const foreign = foreignOwner(owner, present, this.owner.id);
+    if (!foreign) return; // API simply gone (Signal reloaded): a plain re-inject
+    const now = Date.now();
+    const next = new Map(this.rivals);
+    const was = next.get(foreign.id);
+    // A stamped server becomes a rival through the drain, once it is seen
+    // draining; an unstamped one has no other way in.
+    if (was || foreign.id === UNSTAMPED) {
+      next.set(foreign.id, { takeovers: 0, ...was, owner: foreign, lastSeen: now });
+      next.get(foreign.id).takeovers++;
+    }
+    this._setRivals(next);
+    const loggedAt = this._takeoverLoggedAt.get(foreign.id);
+    if (loggedAt == null || now - loggedAt >= TAKEOVER_LOG_EVERY_MS) {
+      this._takeoverLoggedAt.set(foreign.id, now);
+      this.emit('warning', `page API had been replaced by ${describeOwner(foreign)}; re-injected this server's`);
+    }
+  }
+
+  _setRivals(next) {
+    const prev = this.rivals;
+    this.rivals = next;
+    let changed = false;
+    for (const [id, r] of next) {
+      if (prev.has(id)) continue;
+      changed = true;
+      this.emit('warning',
+        `another server is bridged to this Signal: ${describeOwner(r.owner)}. ` +
+        'Whichever calls Signal puts its own window.__sb back, so both keep working' +
+        (id === UNSTAMPED
+          ? ', but it drains the shared event queue itself: realtime events are split between the two.'
+          : '; each gets every realtime event.'));
+    }
+    for (const [id, r] of prev) {
+      if (next.has(id)) continue;
+      changed = true;
+      this._takeoverLoggedAt.delete(id);
+      this.emit('warning', `rival server gone: ${describeOwner(r.owner)}`);
+    }
+    if (changed) this.emit('rivals', this.rivalList());
   }
 
   ping() {
