@@ -49,7 +49,7 @@ const PENDING_TTL_MS = 6 * 60 * 60_000;
 const MAX_TLDR_CHARS = 1200;
 // Same idea for the pulled-out quote line, which the prompt caps at 20 words.
 const MAX_QUOTE_CHARS = 300;
-// Signal's BodyRange.Style.ITALIC (see CLAUDE.md: BOLD=1, ITALIC=2, ...). The
+// Signal's BodyRange.Style.ITALIC (see docs/signal-internals.md: BOLD=1, ITALIC=2, ...). The
 // quote line is italicised the way Signal's own composer would do it -- a range
 // alongside a plain body -- so it renders as italics on every client rather than
 // as literal underscores.

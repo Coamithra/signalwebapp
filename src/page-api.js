@@ -231,7 +231,7 @@ export const INSTALL_SCRIPT = `(function () {
   // (reduxActions.composer.setQuoteByMessageId): probed against Note to Self,
   // that left composer.conversations[id] with no quotedMessage at all, i.e. it's
   // coupled to the conversation being open/selected in Signal's own window, the
-  // same way processAttachments is (see CLAUDE.md).
+  // same way processAttachments is (see docs/signal-internals.md).
   //
   // Signal's own makeQuote additionally copies the original attachment's
   // thumbnail into the quote, via conversation.getQuoteAttachment(attachments,
@@ -468,7 +468,7 @@ export const INSTALL_SCRIPT = `(function () {
   // Mirrors hasLink() in public/ui-logic.js -- https only, because that is all
   // Signal's own shouldPreviewHref accepts: an http:// link and a bare
   // 'example.com' both get no card, so polling for one only costs the send the
-  // whole timeout (see CLAUDE.md).
+  // whole timeout (see docs/signal-internals.md).
   // Written with indexOf rather than a regex: this file is a template literal,
   // where a '/' inside a regex literal silently becomes a line comment.
   function bodyHasLink(body) {
