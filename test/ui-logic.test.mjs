@@ -1032,11 +1032,13 @@ test('rivalNotice names each rival by checkout and port', () => {
     { id: 'c2', checkout: null, port: null, takesEvents: false },
   ]);
   assert.ok(n.includes('C:\\repo\\wt on port 7701; an unknown checkout on port ?'), n);
-  assert.match(n, /Both keep working/);
+  assert.match(n, /^Other Signal Web App servers are/);
+  assert.match(n, /Calls from each keep working/);
 });
 
 test('rivalNotice warns that an older checkout takes live updates', () => {
   const n = rivalNotice([{ id: 'unstamped', takesEvents: true }]);
   assert.match(n, /one from an older checkout/);
-  assert.match(n, /takes some live updates/);
+  assert.match(n, /^Another Signal Web App server is/);
+  assert.match(n, /older checkout.s server takes some live updates/);
 });

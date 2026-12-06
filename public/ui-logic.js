@@ -592,8 +592,9 @@ export function rivalNotice(rivals) {
   const names = rivals.map((r) => (r.id === 'unstamped'
     ? 'one from an older checkout'
     : `${r.checkout || 'an unknown checkout'} on port ${r.port ?? '?'}`));
-  return `Another Signal Web App server is bridged to this Signal: ${names.join('; ')}. ` +
+  const lead = rivals.length > 1 ? 'Other Signal Web App servers are' : 'Another Signal Web App server is';
+  return `${lead} bridged to this Signal: ${names.join('; ')}. ` +
     (rivals.some((r) => r.takesEvents)
-      ? 'It takes some live updates away from this tab; stop it.'
-      : 'Both keep working, but stop it before testing page-api changes.');
+      ? 'The older checkout\'s server takes some live updates away from this tab; stop it.'
+      : 'Calls from each keep working, but stop the others before testing page-api changes.');
 }
