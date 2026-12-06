@@ -60,4 +60,4 @@ The card, worktree and PR flow is the global runbook; this project's values:
 - `docs/frontend.md`: link rendering, jumbomoji, autoplaying clips, the emoji autocomplete, composer undo and loading older history. Read before changing `public/`.
 - `docs/tldr.md`: the auto-TLDR pipeline, the "For context" pass, its status bubble, "Summarize in chat" and the configured state. Read before changing `src/tldr.js`, `src/youtube.js` or `src/claude-api.js`.
 - `README.md`: user-facing setup and the environment variable table (Configuration).
-- `PLAN.md`: background research on Signal internals and alternative approaches. Its phase list (React, Vite, TypeScript, WebSocket) does not match the code; don't follow it.
+- `PLAN.md`: background research on Signal internals and the alternative approaches considered.
