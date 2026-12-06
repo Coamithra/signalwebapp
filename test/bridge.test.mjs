@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INSTALL_SCRIPT, installScriptFor, callScriptFor, drainScriptFor, FOREIGN_KEY, PEER_TTL_MS,
+  INSTALL_SCRIPT, installScriptFor, callScriptFor, drainScriptFor, FOREIGN_KEY, PEER_TTL_MS, PEER_LIVE_MS,
 } from '../src/page-api.js';
 import {
   SignalBridge, assessDrain, foreignOwner, describeOwner, isForeign, makeOwner,
@@ -109,6 +109,16 @@ test('every draining server gets every event, and sees the others as peers', () 
   assert.deepEqual(b.events, [{ type: 'conversations' }, { type: 'messages', conversationId: 'c1' }]);
   assert.deepEqual(b.peers, [A]);
   assert.deepEqual(run(win, drainScriptFor(A)).events, [{ type: 'messages', conversationId: 'c1' }]);
+});
+
+test('a server that has not drained for PEER_LIVE_MS is no peer, but its queue still fills', () => {
+  const win = fakeWindow();
+  run(win, installScriptFor(A));
+  run(win, drainScriptFor(B));
+  win.__sbQueues[B.id].seen = Date.now() - PEER_LIVE_MS - 1;
+  win.__sbQueue.push({ type: 'conversations' });
+  assert.deepEqual(run(win, drainScriptFor(A)).peers, []);
+  assert.deepEqual(run(win, drainScriptFor(B)).events, [{ type: 'conversations' }]);
 });
 
 test('a server that stops draining is dropped after PEER_TTL_MS', () => {

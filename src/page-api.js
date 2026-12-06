@@ -1118,8 +1118,12 @@ export const INSTALL_SCRIPT = `(function () {
 // call, and drains realtime events from a queue of its own. bridge.js acts on
 // what these report.
 
-// A drain queue whose server has not drained for this long is dropped: that
-// server stopped (drains run every 200ms while a server is up).
+// Drains run every 200ms while a server is up. One that has drained within
+// PEER_LIVE_MS counts as a live peer; its queue is kept for PEER_TTL_MS, so a
+// server that stalls briefly loses no events, and dropped after that. The gap
+// keeps a server restarted within PEER_TTL_MS from reporting its own previous
+// run as a rival.
+export const PEER_LIVE_MS = 1000;
 export const PEER_TTL_MS = 5000;
 
 // Returned instead of a call's result when window.__sb is not this server's.
@@ -1187,7 +1191,7 @@ export function drainScriptFor(owner) {
       q.events = q.events.concat(fresh);
       if (q.events.length > 2000) q.events.splice(0, q.events.length - 1000); // bound memory if a server stalls
     }
-    if (id !== me.id) peers.push(q.owner);
+    if (id !== me.id && now - q.seen < ${PEER_LIVE_MS}) peers.push(q.owner);
   }
   var events = mine.events;
   mine.events = [];
