@@ -643,8 +643,10 @@ export const INSTALL_SCRIPT = `(function () {
   // the original runs untouched (it also plays the incoming-message sound).
   //
   // Signal's code reads window.reduxActions.conversations.messagesAdded at call
-  // time, so replacing the property is enough. Re-wrapped from the original on
-  // every install, so a server restart swaps in new wrapper code.
+  // time, so replacing the property is enough. Signal assigns reduxActions
+  // together with reduxStore, so it is there whenever this script gets past
+  // the not-ready check. Re-wrapped from the original on every install, so a
+  // server restart swaps in new wrapper code.
   function patchMessagesAdded() {
     try {
       var acts = window.reduxActions && window.reduxActions.conversations;
@@ -720,9 +722,6 @@ export const INSTALL_SCRIPT = `(function () {
       opts = opts || {};
       var conv = window.ConversationController.get(id);
       if (!conv) return { error: 'conversation-not-found' };
-      // reduxActions can appear after the install ran; a thread is always read
-      // through here before it is shown.
-      patchMessagesAdded();
       try {
         if (opts.older) {
           var st0 = window.reduxStore.getState().conversations.messagesByConversation[id];

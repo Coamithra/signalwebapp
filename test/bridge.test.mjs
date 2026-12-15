@@ -1,6 +1,7 @@
 // Tests for several servers sharing one Signal: the owner stamp, the guarded
 // call and the per-server drain queues (src/page-api.js), and the bridge's
-// rival bookkeeping (src/bridge.js).
+// rival bookkeeping (src/bridge.js). Also the wrapper INSTALL_SCRIPT puts
+// around Signal's messagesAdded action.
 //
 // The injected scripts run for real against a fake `window`, and the bridges
 // talk to it through a fake CDP client that evaluates each expression there,
