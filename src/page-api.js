@@ -632,6 +632,49 @@ export const INSTALL_SCRIPT = `(function () {
     };
   }
 
+  // Signal's messagesAdded action throws its messages away while Signal's own
+  // window is on any tab but Chats (Calls, Stories, Settings): it logs
+  // "messagesAdded: Not on chats tab" and dispatches nothing. Everything that
+  // grows a loaded thread goes through it -- conversation.loadOlderMessages(),
+  // an incoming message, a message just sent -- so with Signal parked on
+  // Settings, "Load older" returned the same page forever and an open thread
+  // stopped receiving. Signal's window has no thread on screen then, but ours
+  // may, so on those tabs dispatch the reducer's own action instead. On Chats
+  // the original runs untouched (it also plays the incoming-message sound).
+  //
+  // Signal's code reads window.reduxActions.conversations.messagesAdded at call
+  // time, so replacing the property is enough. Signal assigns reduxActions
+  // together with reduxStore, so it is there whenever this script gets past
+  // the not-ready check. Re-wrapped from the original on every install, so a
+  // server restart swaps in new wrapper code.
+  function patchMessagesAdded() {
+    try {
+      var acts = window.reduxActions && window.reduxActions.conversations;
+      if (!acts || typeof acts.messagesAdded !== 'function') return;
+      var original = acts.messagesAdded.__sbOriginal || acts.messagesAdded;
+      var patched = function (p) {
+        var nav = window.reduxStore.getState().nav;
+        var tab = nav && nav.selectedLocation && nav.selectedLocation.tab;
+        if (tab && tab !== 'Chats' && p && p.conversationId && Array.isArray(p.messages)) {
+          return window.reduxStore.dispatch({
+            type: 'MESSAGES_ADDED',
+            payload: {
+              conversationId: p.conversationId,
+              isActive: p.isActive,
+              isJustSent: p.isJustSent,
+              isNewMessage: p.isNewMessage,
+              messages: p.messages,
+            },
+          });
+        }
+        return original.apply(this, arguments);
+      };
+      patched.__sbOriginal = original;
+      acts.messagesAdded = patched;
+    } catch (_) {}
+  }
+  patchMessagesAdded();
+
   window.__sb = {
     ping: function () {
       var s = window.reduxStore.getState();

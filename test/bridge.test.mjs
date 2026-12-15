@@ -1,6 +1,7 @@
 // Tests for several servers sharing one Signal: the owner stamp, the guarded
 // call and the per-server drain queues (src/page-api.js), and the bridge's
-// rival bookkeeping (src/bridge.js).
+// rival bookkeeping (src/bridge.js). Also the wrapper INSTALL_SCRIPT puts
+// around Signal's messagesAdded action.
 //
 // The injected scripts run for real against a fake `window`, and the bridges
 // talk to it through a fake CDP client that evaluates each expression there,
@@ -65,6 +66,49 @@ test('a plain INSTALL_SCRIPT (an older checkout) replaces the stamp along with t
   run(win, installScriptFor(A));
   run(win, INSTALL_SCRIPT);
   assert.equal(win.__sb._owner, undefined);
+});
+
+// A fake window whose Signal is on `tab`, recording what reaches Signal's own
+// messagesAdded and what is dispatched to the store directly.
+function windowOnTab(tab) {
+  const win = fakeWindow();
+  win.calls = [];
+  win.dispatched = [];
+  const state = win.reduxStore.getState();
+  win.reduxStore.getState = () => ({ ...state, nav: tab ? { selectedLocation: { tab } } : undefined });
+  win.reduxStore.dispatch = (action) => { win.dispatched.push(action); };
+  win.signalMessagesAdded = (p) => { win.calls.push(p); return 'signal'; };
+  win.reduxActions = { conversations: { messagesAdded: win.signalMessagesAdded } };
+  return win;
+}
+
+const ADDED = { conversationId: 'c1', isActive: false, isJustSent: false, isNewMessage: false, messages: [{ id: 'm1' }] };
+
+test('messagesAdded reaches the reducer while Signal is on another tab than Chats', () => {
+  const win = windowOnTab('Settings');
+  run(win, INSTALL_SCRIPT);
+  win.reduxActions.conversations.messagesAdded({ ...ADDED, extra: 'dropped' });
+  assert.deepEqual(win.calls, []);
+  assert.deepEqual(win.dispatched, [{ type: 'MESSAGES_ADDED', payload: ADDED }]);
+});
+
+test('messagesAdded is Signal\'s own on the Chats tab, and where there is no nav state', () => {
+  for (const tab of ['Chats', null]) {
+    const win = windowOnTab(tab);
+    run(win, INSTALL_SCRIPT);
+    assert.equal(win.reduxActions.conversations.messagesAdded(ADDED), 'signal');
+    assert.deepEqual(win.calls, [ADDED]);
+    assert.deepEqual(win.dispatched, []);
+  }
+});
+
+test('re-installing wraps Signal\'s messagesAdded once, not the previous wrapper', () => {
+  const win = windowOnTab('Chats');
+  run(win, installScriptFor(A));
+  run(win, installScriptFor(B));
+  assert.equal(win.reduxActions.conversations.messagesAdded.__sbOriginal, win.signalMessagesAdded);
+  win.reduxActions.conversations.messagesAdded(ADDED);
+  assert.equal(win.calls.length, 1);
 });
 
 test('callScriptFor runs the method only while the API carries the caller\'s stamp', async () => {
