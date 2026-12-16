@@ -550,8 +550,8 @@ export const INSTALL_SCRIPT = `(function () {
   // in one dispatch — so the fallback can never shadow a bigger image that was
   // about to arrive. The image shape matches what a grabbed preview carries
   // ({ data, size, contentType, width, height }; a probed real one adds only
-  // derived fields like blurHash/plaintextHash, and has no fileName/pending —
-  // verified round-trip: the send stores, uploads and delivers it).
+  // derived fields like blurHash/plaintextHash). Like the grabbed image, it is
+  // in memory until withImageOnDisk writes it out at send time.
   async function withFallbackImage(p, fb) {
     if (!fb || typeof fb.base64 !== 'string' || !fb.base64) return p;
     if (typeof fb.videoId !== 'string' || !fb.videoId) return p;
@@ -572,6 +572,40 @@ export const INSTALL_SCRIPT = `(function () {
       // thumbnail, never the card.
       return p;
     }
+  }
+
+  // The preview to send, with its image written to disk. The grabbed preview
+  // (and withFallbackImage's) holds the thumbnail as in-memory bytes, and Signal
+  // no longer uploads those: the send job throws "Attachment must be present on
+  // disk" on every attempt, retries with backoff for about a day, and blocks
+  // every later message to that chat behind it (Signal's conversation job queue
+  // runs one job at a time). So the bytes go to disk the way sendMedia's do. If
+  // that fails, the card goes without its image: never send an in-memory one.
+  // Copied, never mutated: the preview object belongs to the redux slot.
+  async function withImageOnDisk(p) {
+    var img = p && p.image;
+    if (!img || img.path) return p;
+    var copy = Object.assign({}, p);
+    delete copy.image;
+    if (!img.data || typeof img.data.byteLength !== 'number' || !img.data.byteLength) return copy;
+    try {
+      var onDisk = await writeAttachmentToDisk(img.data);
+      var image = {
+        contentType: img.contentType || 'image/jpeg',
+        version: onDisk.version,
+        path: onDisk.path,
+        localKey: onDisk.localKey,
+        plaintextHash: onDisk.plaintextHash,
+        size: onDisk.size,
+        clientUuid: crypto.randomUUID(),
+        pending: false,
+      };
+      if (img.width) image.width = img.width;
+      if (img.height) image.height = img.height;
+      if (img.blurHash) image.blurHash = img.blurHash;
+      copy.image = image;
+    } catch (_) {}
+    return copy;
   }
 
   function formatMessage(m) {
@@ -870,7 +904,7 @@ export const INSTALL_SCRIPT = `(function () {
           try {
             var p = await resolveLinkPreview(body, opts.timeoutMs);
             if (p && !p.image) p = await withFallbackImage(p, opts.fallbackImage);
-            if (p) preview = [p];
+            if (p) preview = [await withImageOnDisk(p)];
           } catch (_) {}
         }
         await conv.enqueueMessageForSend(
