@@ -815,8 +815,8 @@ server.listen(PORT, HOST, () => {
 bridge.on('status', (s) => console.log(`  [bridge] status: ${s}`));
 bridge.on('warning', (msg) => console.warn(`  [bridge] ${msg}`));
 bridge.start().catch((err) => {
-  console.error('  [bridge] failed to start:', err.message);
-  console.error(`  -> Is Signal running with --remote-debugging-port=${CDP_PORT}? Run: npm run launch-signal`);
+  console.error('  [bridge] not connected yet, still retrying:', err.message);
+  console.error(`  -> If this lasts, is Signal running with --remote-debugging-port=${CDP_PORT}? Run: npm run launch-signal`);
 });
 
 process.on('SIGINT', () => {
