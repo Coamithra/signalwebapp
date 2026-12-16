@@ -112,9 +112,15 @@ export class SignalBridge extends EventEmitter {
 
   async start() {
     this.cdp.start();
+    // The drain loop starts first and unconditionally: it injects whenever the
+    // API is missing, so it is also the retry for a Signal that is not ready
+    // yet. Started only after a successful first injection, a server launched
+    // at login alongside a still-loading Signal never had one: every RPC call
+    // injects on demand, so /api/status said 'ready', while no realtime event
+    // ever reached the server (no live messages, no auto-TLDR) until restart.
+    this._startDrainLoop();
     await this.cdp.whenReady();
     await this._ensureInjected(); // raises status to 'ready'
-    this._startDrainLoop();
   }
 
   stop() {

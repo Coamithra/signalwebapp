@@ -1,7 +1,8 @@
 // Tests for several servers sharing one Signal: the owner stamp, the guarded
 // call and the per-server drain queues (src/page-api.js), and the bridge's
 // rival bookkeeping (src/bridge.js). Also the wrapper INSTALL_SCRIPT puts
-// around Signal's messagesAdded action.
+// around Signal's messagesAdded action, and a bridge started before Signal is
+// ready.
 //
 // The injected scripts run for real against a fake `window`, and the bridges
 // talk to it through a fake CDP client that evaluates each expression there,
@@ -252,6 +253,30 @@ test('assessDrain lists an unstamped API, re-injects over it, and forgets it UNS
 });
 
 // ---------- two bridges on one Signal ----------
+
+test('a bridge started before Signal is ready still drains events once Signal is', async () => {
+  // Signal relaunched at login is still loading when the server starts: the
+  // first injection says 'not-ready' and start() rejects. The drain loop must
+  // already be running, or no realtime event ever arrives (and auto-TLDR,
+  // which only hears events, never fires) although every RPC call works.
+  const win = { reduxStore: null, ConversationController: null };
+  const b = new SignalBridge({ owner: A, drainMs: 5 });
+  b.cdp = { isConnected: true, start() {}, close() {}, whenReady: async () => {}, evaluate: async (expr) => run(win, expr) };
+  const events = [];
+  b.on('event', (e) => events.push(e));
+  try {
+    await assert.rejects(b.start(), /not fully loaded/);
+    Object.assign(win, fakeWindow()); // Signal finishes loading
+    const deadline = Date.now() + 2000;
+    while (!win.__sbQueues && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    win.__sbQueue.push({ type: 'messages', conversationId: 'c1' });
+    while (!events.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(events, [{ type: 'messages', conversationId: 'c1' }]);
+    assert.equal(b.status, 'ready');
+  } finally {
+    b.stop();
+  }
+});
 
 test('two bridges on one Signal both keep working, see each other, and both get every event', async () => {
   const win = fakeWindow();

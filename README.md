@@ -93,7 +93,7 @@ server is ready, the status dot goes amber→green and the chat list fills in au
 | Symptom | Fix |
 |---------|-----|
 | Status dot **red** / "Cannot reach Signal Desktop" | Signal isn't running with the debug port. Run `npm run launch-signal` (or `start.bat`). Signal's normal shortcut/login-launch does **not** include the flag. |
-| `npm start` prints "failed to start" | Same as above — Signal needs `--remote-debugging-port=9222`. |
+| `npm start` keeps printing "not connected yet, still retrying" | The server retries on its own while Signal loads; if it never connects, Signal needs `--remote-debugging-port=9222` (same as above). |
 | Empty/black right pane, or the list won't scroll | Hard-refresh the tab (Ctrl+Shift+R) to pick up the latest assets. |
 | Tab stuck "connecting" after a Signal update | Signal may have changed internals. Restart the server; if it persists, the fix is usually localized to [`src/page-api.js`](src/page-api.js). |
 | Port 7700 already in use | Usually the previous server still running: `npm run reboot` stops it and starts a fresh one. Or use another port: `set PORT=7800 && npm start` (PowerShell: `$env:PORT=7800; npm start`). |
