@@ -19,6 +19,7 @@ import {
   parseGifCommand, evictOldestTldr, retryErrorReason, tldrBubble, tldrHint, pickerLabel,
   jumbomojiSize, jumboSizeFor, JUMBO_MAX_EMOJI, quoteSummary, quoteSendFailure, quoteTargetIndex,
   hasLink, safeHttpUrl, previewDomain, rivalNotice,
+  mentionQueryBefore, matchMembers, encodeMentions, MENTION_PLACEHOLDER, verificationNotice,
 } from '../public/ui-logic.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1041,4 +1042,94 @@ test('rivalNotice warns that an older checkout takes live updates', () => {
   assert.match(n, /one from an older checkout/);
   assert.match(n, /^Another Signal Web App server is/);
   assert.match(n, /older checkout.s server takes some live updates/);
+});
+
+// ---------- @mentions ----------
+
+const at = (text) => mentionQueryBefore(text, text.length);
+
+test('mentionQueryBefore finds an open @run at the caret', () => {
+  assert.deepEqual(at('@'), { query: '', start: 0 });
+  assert.deepEqual(at('hi @Ma'), { query: 'Ma', start: 3 });
+  assert.deepEqual(at('hi (@Ma'), { query: 'Ma', start: 4 });
+  assert.deepEqual(at('hi @Mark Ne'), { query: 'Mark Ne', start: 3 }); // names have spaces
+  assert.deepEqual(mentionQueryBefore('@Ma rest', 3), { query: 'Ma', start: 0 }); // caret mid-text
+});
+
+test('mentionQueryBefore stays shut for emails, a space after the run, and newlines', () => {
+  assert.equal(at('mail me@host'), null);
+  assert.equal(at('hi @Mark '), null);    // just picked "@Mark ", or typing on
+  assert.equal(at('hi @ Mark'), null);
+  assert.equal(at('@Mark\nNe'), null);
+  assert.equal(at('no at sign'), null);
+  assert.equal(at('@' + 'x'.repeat(60)), null); // too long to be a name
+});
+
+const MEMBERS = [
+  { aci: 'a', title: 'Mark Nevill' },
+  { aci: 'b', title: 'Mark' },
+  { aci: 'c', title: 'Michèle' },
+  { aci: 'd', title: 'Ann Lee' },
+];
+
+test('matchMembers ranks name prefix, then word prefix, then substring', () => {
+  assert.deepEqual(matchMembers('mar', MEMBERS).map((m) => m.aci), ['b', 'a']); // alphabetical within the tier
+  assert.deepEqual(matchMembers('lee', MEMBERS).map((m) => m.aci), ['d']);
+  assert.deepEqual(matchMembers('vil', MEMBERS).map((m) => m.aci), ['a']);
+  assert.deepEqual(matchMembers('miche', MEMBERS).map((m) => m.aci), ['c']); // accent-blind
+  assert.deepEqual(matchMembers('', MEMBERS, 2).map((m) => m.aci), ['d', 'b']);
+  assert.deepEqual(matchMembers('zzz', MEMBERS), []);
+  assert.deepEqual(matchMembers('x', null), []);
+});
+
+test('encodeMentions swaps "@Name" for the placeholder plus a mention range', () => {
+  const r = encodeMentions('hey @Mark Nevill!', [], MEMBERS);
+  assert.equal(r.text, `hey ${MENTION_PLACEHOLDER}!`);
+  assert.deepEqual(r.bodyRanges, [{ start: 4, length: 1, mentionAci: 'a', replacementText: 'Mark Nevill' }]);
+  assert.deepEqual(r.mentions, [{ start: 4, length: 12, isMe: false }]);
+});
+
+test('encodeMentions takes the longest name, case-blind, on word boundaries only', () => {
+  const r = encodeMentions('@mark nevill and @Mark, me@Mark @Markus', [], MEMBERS);
+  assert.equal(r.text, `${MENTION_PLACEHOLDER} and ${MENTION_PLACEHOLDER}, me@Mark @Markus`);
+  assert.deepEqual(r.bodyRanges.map((x) => x.mentionAci), ['a', 'b']);
+});
+
+test('encodeMentions moves style ranges onto the shorter text', () => {
+  // Bold over "x @Ann Lee y", italic over "y z" after it.
+  const r = encodeMentions('x @Ann Lee y z', [{ start: 0, length: 12, style: 1 }, { start: 11, length: 3, style: 2 }], MEMBERS);
+  assert.equal(r.text, `x ${MENTION_PLACEHOLDER} y z`);
+  assert.deepEqual(r.bodyRanges, [
+    { start: 0, length: 5, style: 1 },
+    { start: 2, length: 1, mentionAci: 'd', replacementText: 'Ann Lee' },
+    { start: 4, length: 3, style: 2 },
+  ]);
+  // A style over part of the name still covers the mention.
+  const part = encodeMentions('@Ann Lee', [{ start: 0, length: 4, style: 1 }], MEMBERS);
+  assert.deepEqual(part.bodyRanges[0], { start: 0, length: 1, style: 1 });
+});
+
+test('encodeMentions leaves code alone and prefers the member listed first', () => {
+  const code = encodeMentions('@Mark', [{ start: 0, length: 5, style: 5 }], MEMBERS);
+  assert.equal(code.text, '@Mark');
+  const twins = [{ aci: 'picked', title: 'Mark' }, ...MEMBERS];
+  assert.equal(encodeMentions('@Mark', [], twins).bodyRanges[0].mentionAci, 'picked');
+  // No members (a 1:1 chat): untouched.
+  assert.deepEqual(encodeMentions('@Mark', [], []), { text: '@Mark', bodyRanges: [], mentions: [] });
+});
+
+test('verificationNotice names the people and the held chats', () => {
+  assert.equal(verificationNotice([]), '');
+  assert.equal(verificationNotice(null), '');
+  assert.equal(
+    verificationNotice([{ conversationId: 'g', title: 'Team', contacts: [{ serviceId: 's1', title: 'Ann' }] }]),
+    'Safety number changed for Ann. Signal is holding your messages to Team until you choose.',
+  );
+  assert.equal(
+    verificationNotice([
+      { conversationId: 'g', title: 'Team', contacts: [{ serviceId: 's1', title: 'Ann' }, { serviceId: 's2', title: 'Bo' }] },
+      { conversationId: 'a', title: 'Ann', contacts: [{ serviceId: 's1', title: 'Ann' }] },
+    ]),
+    'Safety numbers changed for Ann and Bo. Signal is holding your messages to Team and Ann until you choose.',
+  );
 });

@@ -47,6 +47,7 @@ export const INSTALL_SCRIPT = `(function () {
       lastMessageDeleted: lm ? !!lm.deletedForEveryone : false,
       timestamp: c.lastMessageReceivedAtMs || c.timestamp || c.activeAt || 0,
       unreadCount: c.unreadCount || 0,
+      unreadMentionsCount: c.unreadMentionsCount || 0,
       markedUnread: !!c.markedUnread,
       isPinned: !!c.isPinned,
       isArchived: !!c.isArchived,
@@ -108,6 +109,11 @@ export const INSTALL_SCRIPT = `(function () {
   // style range pointing at the wrong characters — so both are handled together:
   // walk the mentions right-to-left (so earlier splices don't shift the offsets
   // of later ones) and shift the style ranges by each splice's delta as we go.
+  //
+  // Where each "@Name" landed comes back too, as { start, length, isMe } over
+  // the final text, so the frontend can highlight it (and highlight a mention of
+  // the user harder). Recorded right-to-left, so every one recorded earlier sits
+  // to the right of the current splice and moves by its delta.
   function formatBody(body, ranges) {
     var text = body || '';
     var styles = [];
@@ -124,13 +130,18 @@ export const INSTALL_SCRIPT = `(function () {
     }
     mentions.sort(function (a, b) { return b.start - a.start; });
 
+    var spans = [];
     for (var m = 0; m < mentions.length; m++) {
       var mr = mentions[m];
-      var name = '@' + (resolveAuthorTitle(mr.mentionAci || mr.mentionUuid) || 'Unknown');
+      var who = resolveAuthor(mr.mentionAci || mr.mentionUuid);
+      var name = '@' + ((who && who.title) || mr.replacementText || 'Unknown');
       var len = typeof mr.length === 'number' ? mr.length : 1;
       var end = mr.start + len;
+      if (mr.start < 0 || end > text.length) continue; // malformed: leave the text alone
       var delta = name.length - len;
       text = text.slice(0, mr.start) + name + text.slice(end);
+      for (var k = 0; k < spans.length; k++) spans[k].start += delta;
+      spans.push({ start: mr.start, length: name.length, isMe: !!(who && who.isMe) });
 
       for (var s = 0; s < styles.length; s++) {
         var st = styles[s];
@@ -146,7 +157,8 @@ export const INSTALL_SCRIPT = `(function () {
       if (st.start + st.length > text.length) st.length = text.length - st.start;
       return st.length > 0;
     });
-    return { text: text, styles: styles };
+    spans.reverse(); // left-to-right, the order a renderer walks them
+    return { text: text, styles: styles, mentions: spans };
   }
 
   function describeAttachment(a) {
@@ -209,6 +221,7 @@ export const INSTALL_SCRIPT = `(function () {
       isMe: !!(author && author.isMe),
       text: formatted.text,
       bodyRanges: formatted.styles,
+      mentions: formatted.mentions,
       attachment: a ? {
         kind: describeAttachment(a).kind,
         contentType: a.contentType || '',
@@ -642,6 +655,8 @@ export const INSTALL_SCRIPT = `(function () {
       // Formatting only (mentions are already inlined into the text above), with
       // offsets realigned to it.
       bodyRanges: formatted.styles,
+      // Where those inlined "@Name"s sit in text: [{ start, length, isMe }].
+      mentions: formatted.mentions,
       authorTitle: authorTitle,
       authorId: m.sourceServiceId || m.source || null,
       timestamp: m.sent_at || m.timestamp || m.received_at_ms || 0,
@@ -750,6 +765,78 @@ export const INSTALL_SCRIPT = `(function () {
         return (b.timestamp || 0) - (a.timestamp || 0);
       });
       return out;
+    },
+
+    // Who can be @mentioned in a conversation: the group's members minus the
+    // user, as { aci, title }. A mention is addressed by ACI (see the sending
+    // notes in docs/signal-internals.md); anything without one can't be
+    // mentioned and is left out. Not a group -> [], since Signal only offers
+    // mentions in groups.
+    getMembers: function (id) {
+      var cc = window.ConversationController;
+      var conv = cc.get(id);
+      if (!conv) return { error: 'conversation-not-found' };
+      if (conv.get('type') !== 'group' || !conv.getMembers) return { members: [] };
+      var meId = cc.getOurConversationId ? cc.getOurConversationId() : null;
+      var members = [];
+      var all = conv.getMembers() || [];
+      for (var i = 0; i < all.length; i++) {
+        var m = all[i];
+        if (!m || m.id === meId) continue;
+        var aci = m.getAci ? m.getAci() : null;
+        var title = m.getTitle ? m.getTitle() : null;
+        if (aci && title) members.push({ aci: aci, title: title });
+      }
+      members.sort(function (a, b) { return a.title.localeCompare(b.title); });
+      return { members: members };
+    },
+
+    // Sends Signal is holding because a recipient's safety number changed.
+    // Signal's job queue does not fail such a send: it parks it while
+    // conversations.verificationDataByConversation has a PendingVerification
+    // entry for the conversation (re-checking every 5 minutes), and its own
+    // window raises the "safety number changed" dialog. Each entry lists the
+    // serviceIds still to be approved, plus per story distribution list.
+    pendingVerifications: function () {
+      var cc = window.ConversationController;
+      var data = window.reduxStore.getState().conversations.verificationDataByConversation || {};
+      var out = [];
+      for (var cid in data) {
+        var d = data[cid];
+        if (!d || d.type !== 'PendingVerification') continue;
+        var ids = (d.serviceIdsNeedingVerification || []).slice();
+        if (d.byDistributionId) {
+          for (var dist in d.byDistributionId) {
+            var sub = d.byDistributionId[dist];
+            if (sub && sub.serviceIdsNeedingVerification) ids = ids.concat(sub.serviceIdsNeedingVerification);
+          }
+        }
+        var seen = {};
+        var contacts = [];
+        for (var i = 0; i < ids.length; i++) {
+          if (seen[ids[i]]) continue;
+          seen[ids[i]] = true;
+          var c = cc.get(ids[i]);
+          contacts.push({ serviceId: ids[i], title: c && c.getTitle ? c.getTitle() : 'Unknown' });
+        }
+        var conv = cc.get(cid);
+        out.push({ conversationId: cid, title: conv && conv.getTitle ? conv.getTitle() : 'Unknown', contacts: contacts });
+      }
+      return out;
+    },
+
+    // The two buttons of Signal's own safety-number dialog. Both act on EVERY
+    // held conversation at once, exactly as that dialog does: "Send anyway"
+    // approves each listed contact's new identity (verified ones drop back to
+    // default) and releases the queue; cancel fails the held sends.
+    confirmVerifications: async function () {
+      var r = window.reduxActions.conversations.verifyConversationsStoppingSend();
+      if (r && typeof r.then === 'function') await r;
+      return { ok: true };
+    },
+    cancelVerifications: function () {
+      window.reduxActions.conversations.cancelConversationVerification();
+      return { ok: true };
     },
 
     getMessages: async function (id, opts) {
@@ -1177,6 +1264,24 @@ export const INSTALL_SCRIPT = `(function () {
             }
           }
           prevML = ml;
+        }
+      } catch (_) {}
+    });
+  }
+
+  // Its own once-per-renderer guard rather than a line in the subscriber above:
+  // that one was installed by whichever server first reached this renderer, so
+  // a check added to it only starts running when Signal reloads. A separate
+  // flag lets this one arrive with a server restart.
+  if (!window.__sbVerifySubscribed) {
+    window.__sbVerifySubscribed = true;
+    var prevVerify;
+    window.reduxStore.subscribe(function () {
+      try {
+        var v = window.reduxStore.getState().conversations.verificationDataByConversation;
+        if (v !== prevVerify) {
+          if (prevVerify !== undefined) pushEvent({ type: 'verification' });
+          prevVerify = v;
         }
       } catch (_) {}
     });

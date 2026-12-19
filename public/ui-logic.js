@@ -598,3 +598,155 @@ export function rivalNotice(rivals) {
       ? 'The older checkout\'s server takes some live updates away from this tab; stop it.'
       : 'Calls from each keep working, but stop the others before testing page-api changes.');
 }
+
+// ---------- @mentions ----------
+// Signal stores a mention as one U+FFFC in the body plus a bodyRange
+// { start, length: 1, mentionAci, replacementText } (shape read out of Signal's
+// own composer). The composer here is a plain textarea, so a mention is just
+// the text "@Full Name" while you type, and encodeMentions turns each one that
+// names a member of the group into the real thing at send time. Being
+// stateless is the point: the edit prefill (which shows "@Name", inlined by
+// page-api.js formatBody) re-encodes for free, and so does a name typed in
+// full without the popup.
+
+export const MENTION_PLACEHOLDER = '\uFFFC';
+const MENTION_QUERY_MAX = 40;
+
+const isNameChar = (c) => c !== undefined && /[\p{L}\p{N}\p{M}_]/u.test(c);
+const sameName = (a, b) => a.length === b.length
+  && a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;
+// Case- and accent-blind, for matching what you typed against a name.
+const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+// The open "@que" the caret sits at the end of, or null. The "@" must start the
+// text or follow whitespace or an opening bracket/quote, so an email address
+// never opens the popup. The query may hold spaces ("@Mark Ne" narrowing to
+// Mark Nevill); the caller closes the popup once nothing matches any more.
+export function mentionQueryBefore(text, caret) {
+  const before = text.slice(0, caret);
+  const m = new RegExp(`@((?![\\s@])[^@\\n]{0,${MENTION_QUERY_MAX - 1}})?$`, 'u').exec(before);
+  if (!m) return null;
+  const prev = before[m.index - 1];
+  if (prev !== undefined && !/[\s([{"'“‘]/u.test(prev)) return null;
+  const query = m[1] || '';
+  // A space just typed ends the run until the next letter: that is what stops
+  // the popup reopening on "@Mark Nevill " right after a pick.
+  if (/\s$/u.test(query)) return null;
+  return { query, start: m.index };
+}
+
+// Members whose name fits the query, best first: the name starts with it, then
+// a later word does, then it appears anywhere. Alphabetical within a tier.
+// members: [{ aci, title }].
+export function matchMembers(query, members, limit = 8) {
+  const q = fold(query || '');
+  const scored = [];
+  const seen = new Set();
+  for (const m of members || []) {
+    if (!m || !m.aci || !m.title || seen.has(m.aci)) continue;
+    const t = fold(m.title);
+    let tier;
+    if (t.startsWith(q)) tier = 0;
+    else if (t.includes(' ' + q)) tier = 1;
+    else if (t.includes(q)) tier = 2;
+    else continue;
+    seen.add(m.aci);
+    scored.push({ m, tier });
+  }
+  scored.sort((a, b) => a.tier - b.tier || a.m.title.localeCompare(b.m.title));
+  return scored.slice(0, limit).map((s) => s.m);
+}
+
+// Readable composer text (already through parseFormatting) -> what Signal
+// stores. Every "@<member name>" becomes U+FFFC plus a mention range, and the
+// style ranges are moved to the shorter text. Longest name first, so "@Ann Lee"
+// isn't taken as "@Ann" + " Lee"; the name must end at a word boundary and the
+// "@" must not be glued to a word (emails). When two members share a name the
+// first in `members` wins, which is why the caller lists the ones picked from
+// the popup first. Nothing is mentioned inside a monospace span: code is quoted
+// text, not a ping.
+//
+// Returns { text, bodyRanges } for the wire plus `mentions`, where each one sits
+// in the readable text, for the optimistic echo.
+export function encodeMentions(text, bodyRanges, members) {
+  const ranges = bodyRanges || [];
+  const byTitle = new Map();
+  for (const m of members || []) {
+    if (m && m.aci && m.title && !byTitle.has(m.title)) byTitle.set(m.title, m);
+  }
+  if (!byTitle.size || !text.includes('@')) return { text, bodyRanges: ranges, mentions: [] };
+  const titles = [...byTitle.keys()].sort((a, b) => b.length - a.length);
+  const inCode = (i) => ranges.some((r) => r.style === 5 && r.start <= i && i < r.start + r.length);
+
+  const found = [];
+  for (let i = text.indexOf('@'); i !== -1; i = text.indexOf('@', i + 1)) {
+    if (isNameChar(text[i - 1]) || inCode(i)) continue;
+    const title = titles.find((t) => sameName(text.substr(i + 1, t.length), t) && !isNameChar(text[i + 1 + t.length]));
+    if (!title) continue;
+    found.push({ start: i, end: i + 1 + title.length, member: byTitle.get(title) });
+    i += title.length; // the loop's +1 steps past the last char of the name
+  }
+  if (!found.length) return { text, bodyRanges: ranges, mentions: [] };
+
+  // Old offset -> new. Each mention before `pos` shrank to one char; a position
+  // strictly inside one lands on its placeholder (before it for a range's
+  // start, after it for its end), so a style that covered part of the name
+  // still covers the mention.
+  const map = (pos, isEnd) => {
+    let shift = 0;
+    for (const f of found) {
+      if (f.end <= pos) shift += f.end - f.start - 1;
+      else if (f.start < pos) return f.start - shift + (isEnd ? 1 : 0);
+      else break;
+    }
+    return pos - shift;
+  };
+
+  let out = '';
+  let at = 0;
+  for (const f of found) {
+    out += text.slice(at, f.start) + MENTION_PLACEHOLDER;
+    at = f.end;
+  }
+  out += text.slice(at);
+
+  const wire = [];
+  for (const r of ranges) {
+    const start = map(r.start, false);
+    const end = map(r.start + r.length, true);
+    if (end > start) wire.push({ ...r, start, length: end - start });
+  }
+  for (const f of found) {
+    wire.push({ start: map(f.start, false), length: 1, mentionAci: f.member.aci, replacementText: f.member.title });
+  }
+  wire.sort((a, b) => a.start - b.start || b.length - a.length);
+  return {
+    text: out,
+    bodyRanges: wire,
+    mentions: found.map((f) => ({ start: f.start, length: f.end - f.start, isMe: false })),
+  };
+}
+
+// ---------- held sends (changed safety number) ----------
+// What the banner says about the sends Signal is holding, or '' for none.
+// pending: [{ conversationId, title, contacts: [{ serviceId, title }] }] as
+// /api/verification returns it. Contacts are listed once even when they hold
+// up several chats (a group and the 1:1 with the same person).
+export function verificationNotice(pending) {
+  if (!Array.isArray(pending) || !pending.length) return '';
+  const list = (names) => (names.length <= 1 ? names.join('')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+  const people = [];
+  const seen = new Set();
+  for (const p of pending) {
+    for (const c of (p && p.contacts) || []) {
+      if (!c || seen.has(c.serviceId)) continue;
+      seen.add(c.serviceId);
+      people.push(c.title || 'Unknown');
+    }
+  }
+  const chats = pending.map((p) => (p && p.title) || 'Unknown');
+  const who = people.length ? list(people) : 'someone in this chat';
+  const numbers = people.length > 1 ? 'Safety numbers changed' : 'Safety number changed';
+  return `${numbers} for ${who}. Signal is holding your messages to ${list(chats)} until you choose.`;
+}

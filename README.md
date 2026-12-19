@@ -12,7 +12,7 @@ Browser tab (vanilla JS UI)  <—REST + SSE—>  Node server  <—CDP—>  Signa
 - **Zero dependencies.** Pure Node built-ins + vanilla JS. No `npm install`, no build step.
 - **Realtime.** New messages, send receipts, and typing flow in over Server-Sent Events.
 - **Non-invasive reads.** Loading a chat's history does **not** move your real Signal window.
-- **Local only.** The server binds to `127.0.0.1` and CDP is localhost-only. Nothing is exposed.
+- **Local only.** The server binds to `127.0.0.1` and CDP is localhost-only. Nothing is exposed, and the API refuses writes from other websites open in your browser.
 
 ## Requirements
 
@@ -111,6 +111,8 @@ server is ready, the status dot goes amber→green and the chat list fills in au
 - Attachments rendered inline (images, video, audio; short clips loop silently in view), with
   other files as downloadable chips
 - Live updates via SSE; auto-reconnect if Signal restarts or reloads
+- **@mentions in groups** — type `@` to pick a member; it goes out as a real Signal mention, so it notifies them. Mentions in messages are highlighted (yours stand out), and a chat with unread mentions of you shows `@` beside its badge.
+- **Held sends after a safety number change** — when Signal holds your message because a contact's safety number changed, a banner over the composer offers Signal's own two choices: *Send anyway* or *Don't send*.
 - Sending GIFs via a built-in picker (`/gif` command or the **GIF** button), powered by Giphy
 - **Auto-TLDR for YouTube links** — toggle it per chat (thread header → ⋮ options menu). When
   on, a YouTube link *you* post in that chat gets a short auto-summary, generated from the
