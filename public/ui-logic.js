@@ -612,7 +612,13 @@ export function rivalNotice(rivals) {
 export const MENTION_PLACEHOLDER = '\uFFFC';
 const MENTION_QUERY_MAX = 40;
 
+const MONOSPACE = 5; // Signal's BodyRange.Style (format.js STYLE.MONOSPACE)
+
 const isNameChar = (c) => c !== undefined && /[\p{L}\p{N}\p{M}_]/u.test(c);
+// Whether an "@" at i can start a mention: at the start of the text or after
+// whitespace or an opening bracket/quote. Anything else is an email address or
+// a URL path ("youtube.com/@Mark"), which must go out untouched.
+const mentionCanStartAt = (text, i) => i === 0 || /[\s([{"'“‘]/u.test(text[i - 1]);
 const sameName = (a, b) => a.length === b.length
   && a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;
 // Case- and accent-blind, for matching what you typed against a name.
@@ -626,8 +632,7 @@ export function mentionQueryBefore(text, caret) {
   const before = text.slice(0, caret);
   const m = new RegExp(`@((?![\\s@])[^@\\n]{0,${MENTION_QUERY_MAX - 1}})?$`, 'u').exec(before);
   if (!m) return null;
-  const prev = before[m.index - 1];
-  if (prev !== undefined && !/[\s([{"'“‘]/u.test(prev)) return null;
+  if (!mentionCanStartAt(before, m.index)) return null;
   const query = m[1] || '';
   // A space just typed ends the run until the next letter: that is what stops
   // the popup reopening on "@Mark Nevill " right after a pick.
@@ -661,7 +666,7 @@ export function matchMembers(query, members, limit = 8) {
 // stores. Every "@<member name>" becomes U+FFFC plus a mention range, and the
 // style ranges are moved to the shorter text. Longest name first, so "@Ann Lee"
 // isn't taken as "@Ann" + " Lee"; the name must end at a word boundary and the
-// "@" must not be glued to a word (emails). When two members share a name the
+// "@" must start a word (not an email address or a URL path). When two members share a name the
 // first in `members` wins, which is why the caller lists the ones picked from
 // the popup first. Nothing is mentioned inside a monospace span: code is quoted
 // text, not a ping.
@@ -676,11 +681,11 @@ export function encodeMentions(text, bodyRanges, members) {
   }
   if (!byTitle.size || !text.includes('@')) return { text, bodyRanges: ranges, mentions: [] };
   const titles = [...byTitle.keys()].sort((a, b) => b.length - a.length);
-  const inCode = (i) => ranges.some((r) => r.style === 5 && r.start <= i && i < r.start + r.length);
+  const inCode = (i) => ranges.some((r) => r.style === MONOSPACE && r.start <= i && i < r.start + r.length);
 
   const found = [];
   for (let i = text.indexOf('@'); i !== -1; i = text.indexOf('@', i + 1)) {
-    if (isNameChar(text[i - 1]) || inCode(i)) continue;
+    if (!mentionCanStartAt(text, i) || inCode(i)) continue;
     const title = titles.find((t) => sameName(text.substr(i + 1, t.length), t) && !isNameChar(text[i + 1 + t.length]));
     if (!title) continue;
     found.push({ start: i, end: i + 1 + title.length, member: byTitle.get(title) });

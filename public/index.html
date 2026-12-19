@@ -28,6 +28,10 @@
 
       <!-- Main thread -->
       <main class="thread" id="thread">
+        <!-- Sends Signal holds behind a changed safety number (app.js
+             renderVerification); hidden while there are none. Above both
+             views, so it shows with no chat open too. -->
+        <div id="verifyBanner" class="verify-banner hidden" role="status"></div>
         <div class="empty-state" id="emptyState">
           <div class="empty-logo"></div>
           <h2>Signal</h2>
@@ -59,9 +63,6 @@
           </div>
 
           <footer class="composer">
-            <!-- Sends Signal holds behind a changed safety number (app.js
-                 renderVerification); hidden while there are none. -->
-            <div id="verifyBanner" class="verify-banner hidden" role="alert"></div>
             <!-- Reply mode: the quote box for the message being replied to,
                  rendered by app.js (same builder as the one in a bubble). -->
             <div id="replyBanner" class="reply-banner hidden"></div>

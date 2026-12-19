@@ -1030,6 +1030,7 @@ function startEdit(msg) {
   const input = $('#composerInput');
   closeEmojiPop(); // the box is being replaced wholesale; any suggestions are stale
   input.value = source;
+  state.mentionPicks = []; // picks belonged to the draft that was in the box
   $('#editBanner').classList.remove('hidden');
   autoGrow();
   updateSendEnabled();
@@ -1298,6 +1299,7 @@ let openToken = 0;
 function markConversationRead(conv) {
   if (!conv || (!conv.unreadCount && !conv.markedUnread)) return;
   conv.unreadCount = 0;
+  conv.unreadMentionsCount = 0; // reading the chat reads its mentions too
   conv.markedUnread = false;
   renderConversations();
   api(`/api/conversations/${encodeURIComponent(conv.id)}/read`, { method: 'POST' })
@@ -1581,6 +1583,7 @@ async function sendMessage() {
   const replyTo = state.replyTo;
   state.sending = true;
   input.value = '';
+  const picks = state.mentionPicks; // restored with the text if the send fails
   state.mentionPicks = [];
   // Drop any warm still pending: it holds the pre-send text, and firing it after
   // the message has gone would re-grab into Signal's global slot for nothing.
@@ -1654,7 +1657,7 @@ async function sendMessage() {
     // on) — and never when the quote itself is what failed, or the retry would
     // hit the same wall and the message could never go out at all.
     if (replyTo && !state.replyTo && !quoteFailed) { state.replyTo = replyTo; renderReplyBanner(); }
-    if (raw) input.value = input.value || raw;
+    if (raw && !input.value) { input.value = raw; state.mentionPicks = picks; }
     updateSendEnabled();
   } finally {
     state.sending = false;
@@ -1771,14 +1774,16 @@ function updateEmojiPop() {
   if (input.selectionStart !== input.selectionEnd) return closeEmojiPop();
   // An open "@que" in a group offers its members instead. Same popup, same
   // keys, same Escape stickiness (keyed on where the run starts).
+  // A run that names nobody ("@Ann thanks :smi") or was dismissed falls through
+  // to the shortcode check, so ":smi" still gets its list.
   const members = state.members.get(state.activeId);
   const mq = members && members.length ? mentionQueryBefore(input.value, input.selectionStart) : null;
-  if (mq) {
-    if (emojiPopDismissed === mq.start) return closeEmojiPop();
-    emojiPopDismissed = null;
+  if (mq && emojiPopDismissed !== mq.start) {
     const found = matchMembers(mq.query, members, EMOJI_POP_LIMIT);
-    if (!found.length) return closeEmojiPop(); // "@Mark said hi": the run no longer names anyone
-    return renderEmojiPop(found, mq.start, 'mention');
+    if (found.length) {
+      emojiPopDismissed = null;
+      return renderEmojiPop(found, mq.start, 'mention');
+    }
   }
   const q = shortcodeQueryBefore(input.value, input.selectionStart);
   if (!q) { emojiPopDismissed = null; return closeEmojiPop(); } // run broken -> Escape forgotten
@@ -2038,6 +2043,7 @@ async function sendGif(g) {
   const replyTo = state.replyTo; // a GIF can be a reply like anything else
   state.sending = true;
   input.value = '';
+  const picks = state.mentionPicks; // restored with the caption if the send fails
   state.mentionPicks = [];
   autoGrow();
   cancelReply();
@@ -2085,7 +2091,7 @@ async function sendGif(g) {
       Object.assign(document.createElement('span'), { className: 'tick error', textContent: '⚠' }),
     );
     if (replyTo && !state.replyTo && !quoteFailed) { state.replyTo = replyTo; renderReplyBanner(); }
-    if (text) input.value = input.value || text; // give the caption back
+    if (text && !input.value) { input.value = text; state.mentionPicks = picks; } // give the caption back
     updateSendEnabled();
   } finally {
     state.sending = false;
@@ -2378,7 +2384,7 @@ async function loadVerifications() {
   try {
     const r = await api('/api/verification');
     state.verifications = Array.isArray(r.pending) ? r.pending : [];
-  } catch { return; }
+  } catch { /* keep what we had; the render below re-enables the buttons */ }
   renderVerification();
 }
 
@@ -2386,6 +2392,10 @@ function renderVerification() {
   const banner = $('#verifyBanner');
   const notice = verificationNotice(state.verifications);
   banner.classList.toggle('hidden', !notice);
+  // Unchanged and not mid-click: leave it, so a screen reader isn't handed the
+  // same status again on every event.
+  if (notice === banner.dataset.notice && !banner.querySelector('button:disabled')) return;
+  banner.dataset.notice = notice;
   if (!notice) return banner.replaceChildren();
   const act = (path, label) => el('button', {
     class: 'verify-btn' + (path === 'confirm' ? ' primary' : ''), type: 'button', text: label,

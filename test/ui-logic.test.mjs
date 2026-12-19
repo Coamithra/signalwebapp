@@ -1109,6 +1109,12 @@ test('encodeMentions moves style ranges onto the shorter text', () => {
   assert.deepEqual(part.bodyRanges[0], { start: 0, length: 1, style: 1 });
 });
 
+test('encodeMentions leaves an @ inside a URL alone', () => {
+  const text = 'see https://www.youtube.com/@Mark and mastodon.social/@Mark';
+  assert.deepEqual(encodeMentions(text, [], MEMBERS), { text, bodyRanges: [], mentions: [] });
+  assert.equal(encodeMentions('(@Mark)', [], MEMBERS).text, `(${MENTION_PLACEHOLDER})`);
+});
+
 test('encodeMentions leaves code alone and prefers the member listed first', () => {
   const code = encodeMentions('@Mark', [{ start: 0, length: 5, style: 5 }], MEMBERS);
   assert.equal(code.text, '@Mark');

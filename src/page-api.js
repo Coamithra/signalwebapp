@@ -1275,13 +1275,14 @@ export const INSTALL_SCRIPT = `(function () {
   // flag lets this one arrive with a server restart.
   if (!window.__sbVerifySubscribed) {
     window.__sbVerifySubscribed = true;
-    var prevVerify;
+    // Baseline taken now, so even the very next dispatch raising a hold is seen.
+    var prevVerify = window.reduxStore.getState().conversations.verificationDataByConversation;
     window.reduxStore.subscribe(function () {
       try {
         var v = window.reduxStore.getState().conversations.verificationDataByConversation;
         if (v !== prevVerify) {
-          if (prevVerify !== undefined) pushEvent({ type: 'verification' });
           prevVerify = v;
+          pushEvent({ type: 'verification' });
         }
       } catch (_) {}
     });

@@ -107,7 +107,8 @@ test('pendingVerifications names the held chats and contacts, once each', () => 
 test('a change to the held sends raises a verification event', () => {
   const win = fakeWindow();
   win.__sbQueue.length = 0;
-  for (const fn of win.subscribers) fn(); // first tick: baseline, no event
+  for (const fn of win.subscribers) fn(); // nothing changed: no event
+  assert.ok(!win.__sbQueue.some((e) => e.type === 'verification'));
   win.state = { ...win.state, conversations: { ...win.state.conversations, verificationDataByConversation: { g1: {} } } };
   for (const fn of win.subscribers) fn();
   assert.ok(win.__sbQueue.some((e) => e.type === 'verification'));
