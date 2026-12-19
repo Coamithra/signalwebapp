@@ -11,6 +11,7 @@ import {
   tldrBubble, tldrHint, jumboSizeFor, hasLink, safeHttpUrl, previewDomain,
   quoteSummary, quoteSendFailure, quoteTargetIndex, shouldAutoplayClip, clipSoundIcon,
   canReactTo, myReaction, groupReactions, reactionChoices, rivalNotice,
+  mentionQueryBefore, matchMembers, encodeMentions, verificationNotice,
 } from './ui-logic.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -31,6 +32,9 @@ const state = {
   preferredReactions: [], // Signal's own quick-reaction row, from /api/status
   status: 'connecting',   // the bridge's, as last shown by setStatus
   rivals: [],             // other servers bridged to the same Signal (/api/status, SSE 'rivals')
+  members: new Map(),     // conversationId -> [{ aci, title }] who can be @mentioned (groups only)
+  mentionPicks: [],       // members picked from the @ popup for the text now in the composer
+  verifications: [],      // sends Signal holds behind a changed safety number (/api/verification)
 };
 
 // Outbound media limits — kept in lockstep with the server (src/server.js).
@@ -111,6 +115,10 @@ function renderConversations() {
       : conv.markedUnread
         ? el('div', { class: 'conv-badge dot' })
         : null;
+    // Signal's own count of unread messages that mention the user.
+    const mentionBadge = conv.unreadMentionsCount > 0
+      ? el('div', { class: 'conv-badge mention', text: '@', title: 'You were mentioned' })
+      : null;
 
     const previewEl = el('div', { class: 'conv-preview' });
     if (conv.typing) {
@@ -135,6 +143,7 @@ function renderConversations() {
         el('div', { class: 'conv-bottom' }, [
           previewEl,
           conv.muted ? el('span', { class: 'muted-icon', text: '🔕' }) : null,
+          mentionBadge,
           badge,
         ]),
       ]),
@@ -502,7 +511,7 @@ function quoteEl(msg) {
   // bodyRanges index into text that isn't on screen, so they must not be used.
   text.appendChild(summary.placeholder
     ? document.createTextNode(summary.text)
-    : renderFormatted(summary.text, q.bodyRanges));
+    : renderFormatted(summary.text, q.bodyRanges, q.mentions));
 
   // '.me' has no colour of its own to carry (there's no palette entry for
   // yourself), so the CSS gives it one that reads against a blue outgoing bubble.
@@ -648,7 +657,7 @@ function messageRow(msg, prev, isGroup) {
     // Text goes in its own span so bold/italic/etc. (msg.bodyRanges) can be real
     // elements around it, and so an in-place edit can swap just the body.
     if (msg.text) {
-      bubble.appendChild(el('span', { class: 'msg-text' }, [renderFormatted(msg.text, msg.bodyRanges)]));
+      bubble.appendChild(el('span', { class: 'msg-text' }, [renderFormatted(msg.text, msg.bodyRanges, msg.mentions)]));
     }
     // Link preview "postcard" below the text. Signal only ever shows the first.
     const card = linkPreviewEl(msg);
@@ -1021,6 +1030,7 @@ function startEdit(msg) {
   const input = $('#composerInput');
   closeEmojiPop(); // the box is being replaced wholesale; any suggestions are stale
   input.value = source;
+  state.mentionPicks = []; // picks belonged to the draft that was in the box
   $('#editBanner').classList.remove('hidden');
   autoGrow();
   updateSendEnabled();
@@ -1035,6 +1045,7 @@ function cancelEdit() {
   const input = $('#composerInput');
   closeEmojiPop();
   input.value = '';
+  state.mentionPicks = [];
   autoGrow();
   updateSendEnabled();
 }
@@ -1046,7 +1057,7 @@ async function submitEdit() {
   if (!editing || !state.activeId || state.sending) return;
   if (!raw) { toast('Message is empty — delete it instead', true); return; }
   if (raw === (editing.original || '').trim()) { cancelEdit(); return; } // no change
-  const { text, bodyRanges } = parseFormatting(raw);
+  const { text, bodyRanges, mentions, wire } = composeOutgoing(raw);
   if (!text.trim()) { toast('Message is empty — delete it instead', true); return; }
   const id = state.activeId;
   const messageId = editing.messageId;
@@ -1058,14 +1069,14 @@ async function submitEdit() {
   const row = rowByMid(messageId);
   const textEl = row ? row.querySelector('.bubble .msg-text') : null;
   if (textEl) {
-    textEl.replaceChildren(renderFormatted(text, bodyRanges));
+    textEl.replaceChildren(renderFormatted(text, bodyRanges, mentions));
     // The edit may have crossed the emoji-only line in either direction.
     applyJumbo(textEl.closest('.bubble'), { ...editing, text, bodyRanges });
   }
 
   try {
     const r = await api(`/api/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/edit`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, bodyRanges }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(wire),
     });
     if (!r.ok) throw new Error(r.error || 'edit failed');
     cancelEdit();           // success -> leave edit mode and clear the composer
@@ -1288,6 +1299,7 @@ let openToken = 0;
 function markConversationRead(conv) {
   if (!conv || (!conv.unreadCount && !conv.markedUnread)) return;
   conv.unreadCount = 0;
+  conv.unreadMentionsCount = 0; // reading the chat reads its mentions too
   conv.markedUnread = false;
   renderConversations();
   api(`/api/conversations/${encodeURIComponent(conv.id)}/read`, { method: 'POST' })
@@ -1314,6 +1326,7 @@ async function openConversation(id) {
     if (cancelOlderPin) cancelOlderPin(); // don't let a stale settle yank the new thread
     resetOlderGesture(); // upward intent belongs to the thread it was built in
     clipChoices.clear(); // a clip's unmute/release belongs to the thread it was made in
+    state.mentionPicks = []; // picks name members of the thread they were made in
     olderBlockedUntil = 0; // ...and so does another thread's cooldown
     lastScrollTop = 0;
     state.activeId = id;
@@ -1330,6 +1343,7 @@ async function openConversation(id) {
     renderThreadHeader(conv);
     state.lastActiveTimestamp = conv.timestamp;
     markConversationRead(conv); // opening a thread clears its unread badge
+    if (conv.isGroup) loadMembers(id);
   }
 
   const token = ++openToken;
@@ -1531,6 +1545,28 @@ function warmLinkPreview(text) {
 }
 
 // ---------- composer: send ----------
+// ---------- @mentions ----------
+// Who can be mentioned in a group, re-read every time it is opened (people
+// join and leave). Until it arrives the popup simply has nobody to offer.
+async function loadMembers(id) {
+  try {
+    const r = await api(`/api/conversations/${encodeURIComponent(id)}/members`);
+    state.members.set(id, Array.isArray(r.members) ? r.members : []);
+  } catch { /* no suggestions this time; sending plain "@Name" still works */ }
+}
+
+// Composer text -> the readable message (for the optimistic echo, and the
+// empty/no-change checks) plus `wire`, what Signal is actually sent: the same
+// with each "@Member Name" encoded as a real mention, which is what notifies
+// that person. Members picked from the popup go first, so of two people with
+// the same name the one you picked is the one mentioned.
+function composeOutgoing(raw) {
+  const { text, bodyRanges } = parseFormatting(raw);
+  const members = state.mentionPicks.concat(state.members.get(state.activeId) || []);
+  const enc = encodeMentions(text, bodyRanges, members);
+  return { text, bodyRanges, mentions: enc.mentions, wire: { text: enc.text, bodyRanges: enc.bodyRanges } };
+}
+
 async function sendMessage() {
   closeEmojiPop();
   if (state.editing) return submitEdit(); // composer is in edit mode -> save the edit
@@ -1540,13 +1576,15 @@ async function sendMessage() {
   // "_italic_ :shrug:" syntax is resolved here, once, and both halves are sent.
   // `raw` is kept to restore the box verbatim if the send fails.
   const raw = input.value.trim();
-  const { text, bodyRanges } = parseFormatting(raw);
+  const { text, bodyRanges, mentions, wire } = composeOutgoing(raw);
   const attachments = state.pendingAttachments.slice();
   if ((!text && !attachments.length) || !state.activeId || state.sending) return;
   const id = state.activeId;
   const replyTo = state.replyTo;
   state.sending = true;
   input.value = '';
+  const picks = state.mentionPicks; // restored with the text if the send fails
+  state.mentionPicks = [];
   // Drop any warm still pending: it holds the pre-send text, and firing it after
   // the message has gone would re-grab into Signal's global slot for nothing.
   if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; }
@@ -1564,7 +1602,7 @@ async function sendMessage() {
   const inner = $('#messagesInner');
   const optimistic = messageRow(
     {
-      direction: 'outgoing', text, bodyRanges, attachments: [], reactions: [],
+      direction: 'outgoing', text, bodyRanges, mentions, attachments: [], reactions: [],
       timestamp: Date.now(), status: 'sending', authorId: 'me',
       quote: replyTo ? replyTo.quote : null,
     },
@@ -1590,8 +1628,7 @@ async function sendMessage() {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        text,
-        bodyRanges,
+        ...wire, // the @mentions encoded the way Signal stores them
         attachments: attachments.map((a) => ({
           fileName: a.fileName, contentType: a.contentType, base64: a.base64, width: a.width, height: a.height,
         })),
@@ -1620,7 +1657,7 @@ async function sendMessage() {
     // on) — and never when the quote itself is what failed, or the retry would
     // hit the same wall and the message could never go out at all.
     if (replyTo && !state.replyTo && !quoteFailed) { state.replyTo = replyTo; renderReplyBanner(); }
-    if (raw) input.value = input.value || raw;
+    if (raw && !input.value) { input.value = raw; state.mentionPicks = picks; }
     updateSendEnabled();
   } finally {
     state.sending = false;
@@ -1735,6 +1772,19 @@ function dismissEmojiPop() {
 function updateEmojiPop() {
   const input = $('#composerInput');
   if (input.selectionStart !== input.selectionEnd) return closeEmojiPop();
+  // An open "@que" in a group offers its members instead. Same popup, same
+  // keys, same Escape stickiness (keyed on where the run starts).
+  // A run that names nobody ("@Ann thanks :smi") or was dismissed falls through
+  // to the shortcode check, so ":smi" still gets its list.
+  const members = state.members.get(state.activeId);
+  const mq = members && members.length ? mentionQueryBefore(input.value, input.selectionStart) : null;
+  if (mq && emojiPopDismissed !== mq.start) {
+    const found = matchMembers(mq.query, members, EMOJI_POP_LIMIT);
+    if (found.length) {
+      emojiPopDismissed = null;
+      return renderEmojiPop(found, mq.start, 'mention');
+    }
+  }
   const q = shortcodeQueryBefore(input.value, input.selectionStart);
   if (!q) { emojiPopDismissed = null; return closeEmojiPop(); } // run broken -> Escape forgotten
   // Still the run Escape rejected (typing more of the same word keeps it
@@ -1746,15 +1796,20 @@ function updateEmojiPop() {
   renderEmojiPop(items, q.start);
 }
 
-function renderEmojiPop(items, start) {
+// kind: 'emoji' (items from matchShortcodes) or 'mention' (group members).
+function renderEmojiPop(items, start, kind = 'emoji') {
+  if (emojiPop && emojiPop.kind !== kind) closeEmojiPop(); // rebuilt with the right label
   if (!emojiPop) {
-    const list = el('div', { class: 'emoji-pop-list', role: 'listbox', 'aria-label': 'Emoji suggestions' });
+    const list = el('div', {
+      class: 'emoji-pop-list', role: 'listbox',
+      'aria-label': kind === 'mention' ? 'People to mention' : 'Emoji suggestions',
+    });
     const node = el('div', { class: 'emoji-pop' }, [
       list,
       el('div', { class: 'emoji-pop-hint', text: '↑↓ to choose · Enter or Tab to insert · Esc to dismiss' }),
     ]);
     $('.composer').appendChild(node);
-    emojiPop = { node, list, items: [], index: 0, start };
+    emojiPop = { node, list, items: [], index: 0, start, kind };
     const input = $('#composerInput');
     // The textarea stays the focused element, so it's what a screen reader is
     // reading — the listbox has to be announced through it.
@@ -1771,7 +1826,8 @@ function renderEmojiPop(items, start) {
   const previous = emojiPop.items[emojiPop.index];
   emojiPop.items = items;
   emojiPop.start = start;
-  const kept = previous ? items.findIndex((i) => i.emoji === previous.emoji) : -1;
+  const keyOf = (i) => (kind === 'mention' ? i.aci : i.emoji);
+  const kept = previous ? items.findIndex((i) => keyOf(i) === keyOf(previous)) : -1;
   emojiPop.index = kept >= 0 ? kept : 0;
 
   const frag = document.createDocumentFragment();
@@ -1783,7 +1839,10 @@ function renderEmojiPop(items, start) {
       onmousedown: (e) => e.preventDefault(),
       onclick: () => pickEmoji(i),
       onmousemove: () => setEmojiPopIndex(i),
-    }, [
+    }, kind === 'mention' ? [
+      el('span', { class: 'emoji-pop-emoji mention-pop-at', text: '@' }),
+      el('span', { class: 'emoji-pop-name', text: item.title }),
+    ] : [
       el('span', { class: 'emoji-pop-emoji', text: item.emoji }),
       el('span', { class: 'emoji-pop-name', text: `:${item.name}:` }),
       // A synonym hit: you typed "chef" and the row says :cook:, so show the
@@ -1826,6 +1885,17 @@ function pickEmoji(i) {
   // Focus first: a mouse pick has to put the caret back before the insert, and
   // execCommand only writes to the undo stack of the focused element.
   input.focus();
+  if (emojiPop.kind === 'mention') {
+    const mq = mentionQueryBefore(input.value, input.selectionStart);
+    closeEmojiPop();
+    if (!mq) return;
+    // The trailing space ends the run, so the popup doesn't reopen on the name.
+    replaceRange(input, mq.start, input.selectionStart, `@${item.title} `);
+    state.mentionPicks = [item].concat(state.mentionPicks.filter((p) => p.aci !== item.aci));
+    autoGrow();
+    updateSendEnabled();
+    return;
+  }
   // Re-read the run rather than trusting the offset captured at render time.
   // Not every caret move is observable (Ctrl+A, a context-menu paste, an IME
   // commit), so a stale `start` would splice the emoji into the middle of the
@@ -1969,10 +2039,12 @@ async function sendGif(g) {
   const id = state.activeId;
   if (!id || state.sending) return;
   const input = $('#composerInput');
-  const { text, bodyRanges } = parseFormatting(input.value.trim()); // the caption formats like any other message
+  const { text, bodyRanges, mentions, wire } = composeOutgoing(input.value.trim()); // the caption formats like any other message
   const replyTo = state.replyTo; // a GIF can be a reply like anything else
   state.sending = true;
   input.value = '';
+  const picks = state.mentionPicks; // restored with the caption if the send fails
+  state.mentionPicks = [];
   autoGrow();
   cancelReply();
   updateSendEnabled();
@@ -1980,7 +2052,7 @@ async function sendGif(g) {
   const inner = $('#messagesInner');
   const optimistic = messageRow(
     {
-      direction: 'outgoing', text, bodyRanges, attachments: [], reactions: [],
+      direction: 'outgoing', text, bodyRanges, mentions, attachments: [], reactions: [],
       timestamp: Date.now(), status: 'sending', authorId: 'me',
       quote: replyTo ? replyTo.quote : null,
     },
@@ -2005,7 +2077,7 @@ async function sendGif(g) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        id: g.id, text, bodyRanges,
+        id: g.id, ...wire,
         ...(replyTo ? { quoteMessageId: replyTo.messageId } : {}),
       }),
     });
@@ -2019,7 +2091,7 @@ async function sendGif(g) {
       Object.assign(document.createElement('span'), { className: 'tick error', textContent: '⚠' }),
     );
     if (replyTo && !state.replyTo && !quoteFailed) { state.replyTo = replyTo; renderReplyBanner(); }
-    if (text) input.value = input.value || text; // give the caption back
+    if (text && !input.value) { input.value = text; state.mentionPicks = picks; } // give the caption back
     updateSendEnabled();
   } finally {
     state.sending = false;
@@ -2303,6 +2375,55 @@ const REFUSALS = new Set(['already-summarized', 'in-progress']);
 // had in hand.
 const retryTldr = (url) => startTldr(url, 'retry');
 
+// ---------- held sends (changed safety number) ----------
+// When a recipient's safety number changes, Signal parks the send and shows a
+// dialog in its own window; nothing goes out until someone answers it. This
+// puts the same two answers here. Both act on every held chat at once, exactly
+// as Signal's dialog does.
+async function loadVerifications() {
+  try {
+    const r = await api('/api/verification');
+    state.verifications = Array.isArray(r.pending) ? r.pending : [];
+  } catch { /* keep what we had; the render below re-enables the buttons */ }
+  renderVerification();
+}
+
+function renderVerification() {
+  const banner = $('#verifyBanner');
+  const notice = verificationNotice(state.verifications);
+  banner.classList.toggle('hidden', !notice);
+  // Unchanged and not mid-click: leave it, so a screen reader isn't handed the
+  // same status again on every event.
+  if (notice === banner.dataset.notice && !banner.querySelector('button:disabled')) return;
+  banner.dataset.notice = notice;
+  if (!notice) return banner.replaceChildren();
+  const act = (path, label) => el('button', {
+    class: 'verify-btn' + (path === 'confirm' ? ' primary' : ''), type: 'button', text: label,
+    onclick: async (e) => {
+      for (const b of banner.querySelectorAll('button')) b.disabled = true;
+      try {
+        const r = await api(`/api/verification/${path}`, { method: 'POST' });
+        if (!r.ok) throw new Error(r.error || 'failed');
+        if (path === 'cancel') toast('Held messages were not sent');
+      } catch (err) {
+        toast(`Could not ${path === 'confirm' ? 'send' : 'cancel'}: ${err.message}`, true);
+      }
+      loadVerifications(); // the SSE event normally beats this; it's the fallback
+    },
+  });
+  banner.replaceChildren(
+    el('div', { class: 'verify-text' }, [
+      document.createTextNode(notice),
+      el('div', {
+        class: 'verify-hint',
+        text: 'This usually means they reinstalled Signal or got a new phone. To be sure, compare safety numbers in Signal Desktop first.',
+      }),
+    ]),
+    act('cancel', 'Don\u2019t send'),
+    act('confirm', 'Send anyway'),
+  );
+}
+
 // ---------- status + toast ----------
 function setStatus(status) {
   state.status = status;
@@ -2350,6 +2471,7 @@ function connectSSE() {
       // was down got none of them, and preferredReactions would otherwise stay
       // empty (the picker silently on its defaults) for the life of the tab.
       loadStatus();
+      loadVerifications(); // a send may have been held while this tab was away
     }
     lastStatus = s;
   });
@@ -2367,6 +2489,8 @@ function connectSSE() {
       scheduleRefreshActive();
     } else if (e.type === 'tldr') {
       handleTldrStage(e);
+    } else if (e.type === 'verification') {
+      loadVerifications();
     }
   });
   es.onerror = () => setStatus('connecting');

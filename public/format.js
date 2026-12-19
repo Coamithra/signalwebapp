@@ -6,8 +6,9 @@
 // composer only produces those from its toolbar/keyboard shortcuts — it has no
 // markdown input — so the `_italics_` syntax here is ours. It exists because
 // that's what people actually type. Mentions ride in the same bodyRanges array,
-// but the bridge inlines those into the text (see page-api.js formatBody), so
-// everything here is styles-only.
+// but the bridge inlines those into the text as "@Name" (see page-api.js
+// formatBody) and reports where they landed separately, so bodyRanges here is
+// styles-only and mentions arrive as their own list for renderFormatted.
 //
 // Style ids are Signal's own (probed from its bundle: proto BodyRange.Style).
 
@@ -420,6 +421,11 @@ const TAG_FOR = {
 // A link span (carrying `href` instead of `style`) travels the same walk, so
 // formatting inside a URL nests in the anchor like anything else.
 function styleEl(r) {
+  if (r.mention) {
+    const span = document.createElement('span');
+    span.className = r.isMe ? 'mention mention-me' : 'mention';
+    return { node: span, host: span };
+  }
   // Re-gated here rather than trusted from linkSpans: a range reaches this
   // function straight off a message, and the one place that turns an href into
   // a live anchor is the one place worth being paranoid in.
@@ -521,7 +527,12 @@ function splitAcrossLinks(styles, links) {
 // rather than as a second pass over the finished text: a style range can cover
 // part of a URL, and only one walk can nest both without either splitting the
 // anchor or dropping the styling.
-export function renderFormatted(text, bodyRanges) {
+//
+// Mentions ({ start, length, isMe } over the text, from page-api.js formatBody
+// or ui-logic.js encodeMentions) are walked the same way: styles are split at
+// their edges like at a link's, so a highlight is never cut in half. One that
+// overlaps a link is dropped rather than nested in or around an anchor.
+export function renderFormatted(text, bodyRanges, mentions) {
   const frag = document.createDocumentFragment();
   const body = text || '';
   const styles = (bodyRanges || [])
@@ -536,7 +547,11 @@ export function renderFormatted(text, bodyRanges) {
   const links = linkSpans(body).filter(
     (l) => !styles.some((r) => r.style === STYLE.SPOILER && overlaps(r, l) && !contains(r, l)),
   );
-  const ranges = splitAcrossLinks(styles, links).concat(links)
+  const marks = (mentions || [])
+    .filter((m) => m && m.start >= 0 && m.length > 0 && m.start + m.length <= body.length
+      && !links.some((l) => overlaps(l, m)))
+    .map((m) => ({ start: m.start, length: m.length, mention: true, isMe: !!m.isMe }));
+  const ranges = splitAcrossLinks(styles, links.concat(marks)).concat(links, marks)
     .sort((a, b) => a.start - b.start || b.length - a.length);
   for (const node of buildNodes(body, ranges, 0, body.length)) frag.appendChild(node);
   return frag;

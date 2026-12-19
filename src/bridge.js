@@ -182,12 +182,15 @@ export class SignalBridge extends EventEmitter {
 
     // Coalesce: at most one 'conversations' event + one per changed conversation.
     let conversationsDirty = false;
+    let verificationDirty = false;
     const dirtyMessageConvos = new Set();
     for (const e of events) {
       if (e.type === 'conversations') conversationsDirty = true;
+      else if (e.type === 'verification') verificationDirty = true;
       else if (e.type === 'messages' && e.conversationId) dirtyMessageConvos.add(e.conversationId);
     }
     if (conversationsDirty) this.emit('event', { type: 'conversations' });
+    if (verificationDirty) this.emit('event', { type: 'verification' });
     for (const cid of dirtyMessageConvos) {
       this.emit('event', { type: 'messages', conversationId: cid });
     }
@@ -279,6 +282,25 @@ export class SignalBridge extends EventEmitter {
 
   getMessages(id, opts = {}) {
     return this._call('getMessages', id, opts);
+  }
+
+  // A group's members as [{ aci, title }] (minus the user), for @mentions.
+  getMembers(id) {
+    return this._call('getMembers', id);
+  }
+
+  // Sends Signal is holding until the user accepts a changed safety number.
+  pendingVerifications() {
+    return this._call('pendingVerifications');
+  }
+
+  // "Send anyway" / cancel for every held conversation, like Signal's dialog.
+  confirmVerifications() {
+    return this._call('confirmVerifications');
+  }
+
+  cancelVerifications() {
+    return this._call('cancelVerifications');
   }
 
   getAttachment(messageId, index, opts = {}) {

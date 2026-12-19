@@ -402,3 +402,28 @@ test('spoilers decide whether a link is clickable', () => {
   const other = render(`secret ${url}`, [{ start: 0, length: 6, style: SPOILER }]);
   assert.ok(other.includes('<a '), 'unrelated spoiler suppressed the link');
 });
+
+// ---------- mentions ----------
+
+test('renderFormatted highlights mentions, harder for one of the user', () => {
+  const r = (text, ranges, mentions) => serialize(renderFormatted(text, ranges, mentions));
+  assert.equal(r('hi @Ann!', [], [{ start: 3, length: 4 }]), 'hi <span class="mention">@Ann</span>!');
+  assert.equal(r('@Me', [], [{ start: 0, length: 3, isMe: true }]), '<span class="mention mention-me">@Me</span>');
+  // Out-of-bounds or empty mentions are ignored rather than slicing past the end.
+  assert.equal(r('hi', [], [{ start: 1, length: 5 }, { start: 0, length: 0 }]), 'hi');
+});
+
+test('a style crossing a mention splits the style, never the highlight', () => {
+  const r = (text, ranges, mentions) => serialize(renderFormatted(text, ranges, mentions));
+  // Bold over "hi @An" of "hi @Ann Lee": the pill stays whole.
+  assert.equal(r('hi @Ann Lee', [{ start: 0, length: 6, style: BOLD }], [{ start: 3, length: 8 }]),
+    '<strong>hi </strong><span class="mention"><strong>@An</strong>n Lee</span>');
+  // Bold around the whole mention nests it.
+  assert.equal(r('@Ann', [{ start: 0, length: 4, style: BOLD }], [{ start: 0, length: 4 }]),
+    '<strong><span class="mention">@Ann</span></strong>');
+});
+
+test('a mention overlapping a link is dropped, the anchor kept', () => {
+  const out = serialize(renderFormatted('https://example.com', [], [{ start: 5, length: 4 }]));
+  assert.equal(out, A('https://example.com'));
+});

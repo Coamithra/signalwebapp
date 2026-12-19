@@ -28,6 +28,10 @@
 
       <!-- Main thread -->
       <main class="thread" id="thread">
+        <!-- Sends Signal holds behind a changed safety number (app.js
+             renderVerification); hidden while there are none. Above both
+             views, so it shows with no chat open too. -->
+        <div id="verifyBanner" class="verify-banner hidden" role="status"></div>
         <div class="empty-state" id="emptyState">
           <div class="empty-logo"></div>
           <h2>Signal</h2>

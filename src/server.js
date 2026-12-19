@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { SignalBridge, makeOwner } from './bridge.js';
 import { createTldr } from './tldr.js';
 import { findYouTubeUrl, fetchThumbnail } from './youtube.js';
+import { sanitizeBodyRanges } from './body-ranges.js';
+import { rejectRequest } from './request-guard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
@@ -156,31 +158,10 @@ const ATTACH_CACHE_MAX = 64 * 1024 * 1024;
 const SEND_BODY_MAX = 48 * 1024 * 1024; // total JSON request body for a send
 const SEND_FILE_MAX = 25 * 1024 * 1024; // per-file raw bytes (matches inline view cap)
 const SEND_MAX_FILES = 10;
-const SEND_MAX_BODY_RANGES = 250;
-
-// Formatting ranges the client parsed out of its markdown-ish composer syntax
-// ({ start, length, style }, style 1..5 = Signal's BodyRange.Style). They go
-// straight into Signal's send path, so drop anything malformed or out of bounds
-// rather than letting it reach the renderer.
-function sanitizeBodyRanges(ranges, text) {
-  if (!Array.isArray(ranges)) return [];
-  const out = [];
-  for (const r of ranges) {
-    if (out.length >= SEND_MAX_BODY_RANGES) break;
-    if (!r) continue; // a junk entry drops itself, not every range after it
-    const start = Number(r.start);
-    const length = Number(r.length);
-    const style = Number(r.style);
-    if (!Number.isInteger(start) || !Number.isInteger(length) || !Number.isInteger(style)) continue;
-    if (style < 1 || style > 5) continue;
-    if (start < 0 || length < 1 || start + length > text.length) continue;
-    out.push({ start, length, style });
-  }
-  return out;
-}
 
 // A reaction emoji goes straight into Signal's send path, so it gets the same
-// treatment as bodyRanges above: validate rather than forward whatever arrived.
+// treatment as bodyRanges (src/body-ranges.js): validate rather than forward
+// whatever arrived.
 // Exactly ONE emoji — \p{RGI_Emoji} (the `v` flag's set-of-strings property)
 // consumes a ZWJ family, flag, keycap or skin-toned emoji as a single match, and
 // \p{Extended_Pictographic} is the second alternative only to admit the bare
@@ -418,6 +399,14 @@ const server = http.createServer(async (req, res) => {
 
   try {
     // --- API ---
+    if (pathname.startsWith('/api/')) {
+      const refused = rejectRequest({
+        method: req.method, host: req.headers.host,
+        origin: req.headers.origin, secFetchSite: req.headers['sec-fetch-site'],
+      }, PORT);
+      if (refused) return sendJson(res, 403, { ok: false, error: refused });
+    }
+
     if (pathname === '/api/status') {
       // server: this server's identity; rivals: other servers bridged to the
       // same Signal (read after the ping, which may be what met one).
@@ -458,6 +447,26 @@ const server = http.createServer(async (req, res) => {
       // Same route serves ?older=1, so scrolled-back history is tagged too.
       if (data) tldr.annotate(id, data.messages);
       return sendJson(res, 200, data);
+    }
+
+    // /api/conversations/:id/members   -> { members: [{ aci, title }] } (groups only)
+    m = pathname.match(/^\/api\/conversations\/([^/]+)\/members$/);
+    if (m && req.method === 'GET') {
+      const data = await bridge.getMembers(decodeURIComponent(m[1]));
+      if (data && data.error) return sendJson(res, 404, { ok: false, error: data.error });
+      return sendJson(res, 200, data);
+    }
+
+    // Sends Signal is holding behind a changed safety number, and the two ways
+    // out of that, as in Signal's own dialog. Both act on every held chat.
+    if (pathname === '/api/verification' && req.method === 'GET') {
+      return sendJson(res, 200, { pending: await bridge.pendingVerifications() });
+    }
+    if (pathname === '/api/verification/confirm' && req.method === 'POST') {
+      return sendJson(res, 200, await bridge.confirmVerifications());
+    }
+    if (pathname === '/api/verification/cancel' && req.method === 'POST') {
+      return sendJson(res, 200, await bridge.cancelVerifications());
     }
 
     // /api/attachments/:messageId/:index   (?thumb=1 -> poster/thumbnail image)
